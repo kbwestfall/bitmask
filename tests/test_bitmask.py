@@ -31,6 +31,19 @@ class ExampleMaskArray(BitMaskArray):
     bitmask = ExampleBitMask
 
 
+class Full64BitMask(BitMask):
+    """A mask using all 64 bits, so that bit 63 is the sign bit of int64."""
+
+    prefix = 'F'
+    bits = {f'B{i}': f'Bit {i}' for i in range(64)}
+
+
+class Full64MaskArray(BitMaskArray):
+    """A mask array using all 64 bits."""
+
+    bitmask = Full64BitMask
+
+
 # ----------------------------------------------------------------------
 # Declaration
 # ----------------------------------------------------------------------
@@ -53,7 +66,7 @@ def test_retired_bits_are_excluded_but_hold_their_place():
         'Retired bit was not excluded from the usable keys'
     assert ExampleBitMask.all_keys() == ['NODATA', 'CR', 'OLDFLAG', 'LOWSNR'], \
         'Retired bit was dropped from the full layout rather than kept in place'
-    assert ExampleBitMask().nbits == 4, \
+    assert ExampleBitMask.nbits == 4, \
         'nbits should count the retired bit, since it still occupies a position'
     assert ExampleBitMask.is_retired('OLDFLAG'), 'Retired bit was not recognized as retired'
     assert not ExampleBitMask.is_retired('CR'), 'A live bit was reported as retired'
@@ -93,13 +106,22 @@ def test_unknown_bit_is_rejected():
         ExampleBitMask.flagged(np.zeros(3, dtype=int), flag='NO_SUCH_BIT')
 
 
-def test_too_many_bits_is_a_coding_error():
-    """More than 64 bits cannot fit in the mask value."""
-    class TooMany(BitMask):
-        bits = {f'BIT{i}': f'Bit {i}' for i in range(65)}
+def test_too_many_bits_fails_when_the_class_is_declared():
+    """
+    More than 64 bits cannot fit in the mask value.
 
+    A BitMask is never instantiated, so the check must run when the class is
+    declared; a check in ``__init__`` would never run in practice.
+    """
     with pytest.raises(BitMaskCodingError, match='at most 64'):
-        TooMany()
+        class TooMany(BitMask):
+            bits = {f'B{i}': f'Bit {i}' for i in range(65)}
+
+
+def test_sixty_four_bits_are_allowed():
+    """Exactly 64 bits fill a 64-bit integer and are accepted."""
+    assert Full64BitMask.nbits == 64, 'A 64-bit declaration did not count 64 bits'
+    assert Full64BitMask.keys()[-1] == 'B63', 'The last of 64 bits is not bit 63'
 
 
 def test_minimum_dtype():
@@ -160,6 +182,86 @@ def test_flagged_bits_and_unpack():
     unpacked = ExampleBitMask.unpack(value, flag=['NODATA', 'CR'])
     assert len(unpacked) == 2, 'unpack did not return one array per requested bit'
     assert np.array_equal(unpacked[0], [False, True, False]), 'First unpacked bit is wrong'
+
+
+@pytest.mark.parametrize('asuint', [False, True])
+def test_bit_63_can_be_set_tested_and_cleared(asuint):
+    """
+    Bit 63 works like any other bit, in a signed or an unsigned mask.
+
+    As a Python int, bit 63 is 2**63, which does not fit in int64; it must be
+    built in the mask's own type, where it is the sign bit.
+    """
+    dtype = Full64BitMask.minimum_dtype(asuint=asuint)
+    assert dtype == (np.uint64 if asuint else np.int64), \
+        'A 64-bit mask should use a 64-bit integer type'
+    value = np.zeros(3, dtype=dtype)
+
+    value = Full64BitMask.turn_on(value, ['B0', 'B63'])
+    assert value.dtype == dtype, 'Setting bit 63 changed the array dtype'
+    assert np.all(Full64BitMask.flagged(value, flag='B63')), 'Bit 63 did not read as set'
+    assert np.all(Full64BitMask.flagged(value, flag='B0')), \
+        'Setting bit 63 disturbed the other bits'
+    assert Full64BitMask.flagged_bits(value[0]) == ['B0', 'B63'], \
+        'The set bits, including bit 63, were not all reported'
+
+    value = Full64BitMask.turn_off(value, 'B63')
+    assert not np.any(Full64BitMask.flagged(value, flag='B63')), 'Bit 63 was not cleared'
+    assert np.all(value == 1), 'Clearing bit 63 disturbed the other bits'
+
+    value = Full64BitMask.toggle(value, 'B63')
+    assert np.all(Full64BitMask.flagged(value, flag='B63')), \
+        'Toggling an unset bit 63 did not set it'
+
+
+def test_bit_63_through_a_mask_array():
+    """The array wrapper can set and read bit 63 by name."""
+    mask = Full64MaskArray((3,))
+    mask.turn_on('B63', select=np.array([True, False, True]))
+    assert np.array_equal(mask.B63, [True, False, True]), \
+        'Bit 63 was not set exactly where selected'
+    assert mask.flagged_bits(0) == ['B63'], 'Bit 63 was not reported at a selected element'
+
+
+def test_flagged_bits_reports_a_negative_value():
+    """
+    A negative value has bits set; in a signed mask, the sign bit at least.
+
+    Treating every value <= 0 as unflagged would hide the bits of any value
+    with the sign bit set.
+    """
+    assert Full64BitMask.flagged_bits(np.int64(-1)) == Full64BitMask.keys(), \
+        'A value with every bit set (-1 in int64) did not report every bit'
+    sign_only = np.iinfo(np.int64).min
+    assert Full64BitMask.flagged_bits(np.int64(sign_only)) == ['B63'], \
+        'A value with only the sign bit set did not report bit 63'
+    assert Full64BitMask.flagged_bits(-1) == Full64BitMask.keys(), \
+        'A negative Python int did not report its bits'
+
+
+def test_type_too_narrow_for_a_bit_is_rejected():
+    """
+    A bit beyond the width of the value's type is an error, not a silent miss.
+
+    Shifting past the width of a numpy integer gives zero without complaint,
+    so the bit would read as never set and could never be set.
+    """
+    class TenBitMask(BitMask):
+        bits = {f'B{i}': f'Bit {i}' for i in range(10)}
+
+    value = np.zeros(3, dtype=np.uint8)
+    with pytest.raises(BitMaskError, match='does not fit'):
+        TenBitMask.turn_on(value, 'B9')
+    with pytest.raises(BitMaskError, match='does not fit'):
+        TenBitMask.flagged(value, flag='B9')
+    assert np.all(TenBitMask.turn_on(value, 'B7') == 128), \
+        'A bit that does fit in the type should still be usable'
+
+
+def test_non_integer_values_are_rejected():
+    """Mask operations on a float array are an error."""
+    with pytest.raises(BitMaskError, match='integer type'):
+        ExampleBitMask.flagged(np.zeros(3, dtype=float), flag='CR')
 
 
 def test_consolidate():

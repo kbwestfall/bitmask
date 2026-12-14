@@ -13,3 +13,9 @@ All notable changes to `bitmask` are recorded here. Versions are git tags; see
   create a FITS header. Without it, `to_header` explains how to install it.
 - Added the BSD 3-Clause license.
 - Added usage documentation to `README.md`, with its examples run as doctests.
+- Fixed: the limit of 64 bits is now checked when a `BitMask` subclass is
+  declared. `nbits` and `max_value` are now class attributes.
+- Fixed: bit 63 of a signed 64-bit mask can now be set, cleared and tested.
+- Fixed: `flagged_bits` now reports the bits of a negative value.
+- Using a bit that doesn't fit in the value's integer type, or a non-integer
+  value, now raises `BitMaskError`.

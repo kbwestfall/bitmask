@@ -52,7 +52,8 @@ Subclass `BitMask` and declare the bits as a mapping of name to description:
 ```
 
 A bit's value is its position in the mapping: `NODATA` is bit 0, `SATURATED`
-bit 1 and `COSMICRAY` bit 2.
+bit 1 and `COSMICRAY` bit 2. A mask can have up to 64 bits; declaring more
+raises `BitMaskCodingError` when the class is defined.
 
 > **Order is part of the datamodel.** Inserting a bit anywhere but the end
 > renumbers every later bit, and changes the meaning of every mask already
@@ -81,7 +82,9 @@ All the operations are class methods, so a `BitMask` is never instantiated:
 ```
 
 `minimum_dtype()` never returns `int8`, because `astropy` can't write it to a
-FITS file. Pass `asuint=True` for an unsigned type.
+FITS file. Pass `asuint=True` for an unsigned type. With 64 bits, a signed mask
+is `int64` and bit 63 is its sign bit, so a value with that bit set is
+negative; it is set, tested and reported like any other bit.
 
 ### Operating on integer values
 
@@ -113,7 +116,9 @@ array([1, 0, 0, 0], dtype=int16)
 | `unpack(value, flag=None)` | One boolean array per bit. |
 | `consolidate(value, flag_set, consolidated_flag)` | Set one bit wherever any of `flag_set` is set. Unlike the others, this modifies `value` in place. |
 
-Naming a bit that isn't declared raises `BitMaskError`.
+Naming a bit that isn't declared raises `BitMaskError`, and so does using a
+bit that doesn't fit in the value's integer type, such as bit 9 on a `uint8`
+array.
 
 ### Mask arrays
 
@@ -228,12 +233,8 @@ number to name, and `to_dict()` gives the keyword-to-name mapping that
 
 ### Known limitations
 
-These will be fixed; until then, avoid them:
+This will be fixed; until then, avoid it:
 
-- The limit of 64 bits is not checked when a class is declared.
-- In a signed mask, setting bit 63 overflows, and `flagged_bits` reports
-  nothing for a value with the sign bit set. Use fewer than 64 bits, or an
-  unsigned type.
 - Header keywords longer than 8 characters are not caught; `astropy` writes
   them as HIERARCH cards, with a warning for each.
 

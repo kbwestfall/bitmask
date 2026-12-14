@@ -157,14 +157,31 @@ class BitMask:
     position and its meaning but can no longer be used.
     """
 
-    def __init__(self):
-        if len(type(self).bits) > 64:
+    nbits: ClassVar[int] = 0
+    max_value: ClassVar[int] = 0
+
+    def __init_subclass__(cls, **kwargs):
+        """
+        Check a subclass's bit declaration when the class is defined.
+
+        Every operation is a class method and a :class:`BitMask` is never
+        instantiated, so a check in ``__init__`` would never run.  Checking
+        here means an invalid declaration fails at import, before any mask is
+        built from it.
+
+        Raises
+        ------
+        BitMaskCodingError
+            Raised if the subclass declares more than 64 bits.
+        """
+        super().__init_subclass__(**kwargs)
+        if len(cls.bits) > 64:
             raise BitMaskCodingError(
-                f'{type(self).__name__} declares {len(type(self).bits)} bits; at most 64 are '
-                'allowed, since the mask must fit in a 64-bit integer.'
+                f'{cls.__name__} declares {len(cls.bits)} bits; at most 64 are allowed, since '
+                'the mask must fit in a 64-bit integer.'
             )
-        self.nbits = len(type(self).bits)
-        self.max_value = (1 << self.nbits) - 1
+        cls.nbits = len(cls.bits)
+        cls.max_value = (1 << cls.nbits) - 1
 
     @classmethod
     def is_retired(cls, flag):
@@ -289,6 +306,52 @@ class BitMask:
         return _flag
 
     @classmethod
+    def _bit_value(cls, flag, value):
+        """
+        Return the integer with only a named bit set, typed to match a value.
+
+        For a :mod:`numpy` value, the bit is built in the value's own integer
+        type.  Built as a Python ``int`` instead, bit 63 is ``2**63``, which
+        does not fit in ``int64``, so combining it with an ``int64`` array
+        raises an ``OverflowError``.  Built in ``int64``, it is the sign bit,
+        and the bitwise operations work on it like any other bit.
+
+        Parameters
+        ----------
+        flag : str
+            The bit name.
+        value : int, :class:`numpy.integer`, :class:`numpy.ndarray`
+            The value the bit will be combined with.
+
+        Returns
+        -------
+        int, :class:`numpy.integer`
+            The bit, as a Python ``int`` if ``value`` is one and otherwise as
+            a scalar of ``value``'s dtype.
+
+        Raises
+        ------
+        BitMaskError
+            Raised if ``value`` is a :mod:`numpy` value of a non-integer type,
+            or of an integer type too narrow to hold the bit.
+        """
+        position = cls.bit(flag)
+        if not isinstance(value, (np.ndarray, np.integer)):
+            # A Python int has unlimited precision, so the shift cannot
+            # overflow.
+            return 1 << position
+        if not np.issubdtype(value.dtype, np.integer):
+            raise BitMaskError(f'Mask values must have an integer type, not {value.dtype}.')
+        # The shift itself does not check: past the width of the type it
+        # silently gives zero, which would make the bit read as never set.
+        if position >= np.iinfo(value.dtype).bits:
+            raise BitMaskError(
+                f'{flag} is bit {position} of {cls.__name__}, which does not fit in a value of '
+                f'type {value.dtype}.  Use {cls.__name__}.minimum_dtype() or wider.'
+            )
+        return value.dtype.type(1) << value.dtype.type(position)
+
+    @classmethod
     def minimum_dtype(cls, asuint=False):
         """
         Return the smallest integer type that can hold every declared bit.
@@ -341,6 +404,12 @@ class BitMask:
         -------
         bool, :class:`numpy.ndarray`
             True where any of the selected bits is set.
+
+        Raises
+        ------
+        BitMaskError
+            Raised if a bit is not usable, or does not fit in the integer
+            type of ``value``.
         """
         _flag = cls._prep_flags(flag)
         if exclude is not None:
@@ -349,9 +418,9 @@ class BitMask:
         if len(_flag) == 0:
             return np.zeros_like(value, dtype=bool)
 
-        out = (value & (1 << cls.bit(_flag[0]))) != 0
+        out = (value & cls._bit_value(_flag[0], value)) != 0
         for f in _flag[1:]:
-            out = out | ((value & (1 << cls.bit(f))) != 0)
+            out = out | ((value & cls._bit_value(f, value)) != 0)
 
         if and_not is None:
             return out
@@ -375,13 +444,16 @@ class BitMask:
         Raises
         ------
         BitMaskError
-            Raised if the value is not a single integer.
+            Raised if the value is not a single integer, or if a declared bit
+            does not fit in its type.
         """
         if not np.issubdtype(type(value), np.integer):
             raise BitMaskError(f'Expected a single integer, got {type(value).__name__}.')
-        if value <= 0:
+        # NOTE: Only zero has no bits set.  A negative value is not empty: in a
+        # signed mask, it is one with the sign bit set.
+        if value == 0:
             return []
-        return [key for key in cls.keys() if (value & (1 << cls.bit(key))) != 0]
+        return [key for key in cls.keys() if (value & cls._bit_value(key, value)) != 0]
 
     @classmethod
     def turn_on(cls, value, flag):
@@ -399,10 +471,16 @@ class BitMask:
         -------
         int, :class:`numpy.ndarray`
             The modified value, with the input dtype preserved.
+
+        Raises
+        ------
+        BitMaskError
+            Raised if a bit is not usable, or does not fit in the integer
+            type of ``value``.
         """
         out = value
         for f in cls._prep_flags(flag):
-            out = out | (1 << cls.bit(f))
+            out = out | cls._bit_value(f, value)
         return out.astype(value.dtype) if isinstance(value, np.ndarray) else out
 
     @classmethod
@@ -421,10 +499,16 @@ class BitMask:
         -------
         int, :class:`numpy.ndarray`
             The modified value, with the input dtype preserved.
+
+        Raises
+        ------
+        BitMaskError
+            Raised if a bit is not usable, or does not fit in the integer
+            type of ``value``.
         """
         out = value
         for f in cls._prep_flags(flag):
-            out = out & ~(1 << cls.bit(f))
+            out = out & ~cls._bit_value(f, value)
         return out.astype(value.dtype) if isinstance(value, np.ndarray) else out
 
     @classmethod
@@ -443,10 +527,16 @@ class BitMask:
         -------
         int, :class:`numpy.ndarray`
             The modified value, with the input dtype preserved.
+
+        Raises
+        ------
+        BitMaskError
+            Raised if a bit is not usable, or does not fit in the integer
+            type of ``value``.
         """
         out = value
         for f in cls._prep_flags(flag):
-            out = out ^ (1 << cls.bit(f))
+            out = out ^ cls._bit_value(f, value)
         return out.astype(value.dtype) if isinstance(value, np.ndarray) else out
 
     @classmethod
