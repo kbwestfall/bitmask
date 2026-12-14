@@ -132,6 +132,49 @@ def test_minimum_dtype():
         'An unsigned four-bit mask should use uint8'
 
 
+@pytest.mark.parametrize(
+    'nbits, signed, unsigned',
+    [(1, np.int16, np.uint8), (8, np.int16, np.uint8), (9, np.int16, np.uint16),
+     (15, np.int16, np.uint16), (16, np.int32, np.uint16), (17, np.int32, np.uint32),
+     (31, np.int32, np.uint32), (32, np.int64, np.uint32), (33, np.int64, np.uint64),
+     (64, np.int64, np.uint64)]
+)
+def test_minimum_dtype_at_each_boundary(nbits, signed, unsigned):
+    """
+    Each type is used up to the number of flags it holds, and no further.
+
+    An unsigned type of n bits holds n flags.  A signed type keeps its sign
+    bit free below 64 bits, so int16 holds 15 flags and int32 holds 31.
+    """
+    class Sized(BitMask):
+        bits = {f'B{i}': f'Bit {i}' for i in range(nbits)}
+
+    assert Sized.minimum_dtype() == signed, \
+        f'{nbits} signed flags should use {signed.__name__}'
+    assert Sized.minimum_dtype(asuint=True) == unsigned, \
+        f'{nbits} unsigned flags should use {unsigned.__name__}'
+
+
+@pytest.mark.parametrize('asuint', [False, True])
+def test_minimum_dtype_holds_every_bit(asuint):
+    """
+    For any number of bits, the minimum type can hold the highest one.
+
+    Using a bit that does not fit in the value's type raises, so setting the
+    highest bit in an array of the minimum type checks that it is wide
+    enough.
+    """
+    for nbits in range(1, 65):
+        class Sized(BitMask):
+            bits = {f'B{i}': f'Bit {i}' for i in range(nbits)}
+
+        value = np.zeros(1, dtype=Sized.minimum_dtype(asuint=asuint))
+        top = f'B{nbits - 1}'
+        value = Sized.turn_on(value, top)
+        assert Sized.flagged_bits(value[0]) == [top], \
+            f'With {nbits} bits, the highest bit did not survive in {value.dtype}'
+
+
 # ----------------------------------------------------------------------
 # Operations on raw values
 # ----------------------------------------------------------------------

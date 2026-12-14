@@ -17,5 +17,7 @@ All notable changes to `bitmask` are recorded here. Versions are git tags; see
   declared. `nbits` and `max_value` are now class attributes.
 - Fixed: bit 63 of a signed 64-bit mask can now be set, cleared and tested.
 - Fixed: `flagged_bits` now reports the bits of a negative value.
+- Fixed: `minimum_dtype(asuint=True)` now returns `uint8`, `uint16` or `uint32`
+  for exactly 8, 16 or 32 bits, rather than the next larger type.
 - Using a bit that doesn't fit in the value's integer type, or a non-integer
   value, now raises `BitMaskError`.

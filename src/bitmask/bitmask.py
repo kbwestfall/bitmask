@@ -368,17 +368,29 @@ class BitMask:
 
         Notes
         -----
-        A signed type of at least 16 bits is used even when 8 would do,
-        because :mod:`astropy.io.fits` cannot write ``int8``.
+        An unsigned type of ``n`` bits holds ``n`` flags, so 8 flags fit in
+        ``uint8``.
+
+        A signed type keeps its sign bit free, except at 64 bits where there
+        is no wider type, so ``int16`` holds up to 15 flags and ``int32`` up to
+        31.  With 32 to 64 flags it is ``int64``, and bit 63, if declared, is
+        the sign bit.  A signed type of at least 16 bits is used even when 8
+        would do, because :mod:`astropy.io.fits` cannot write ``int8``.
         """
         nbits = len(cls.bits)
-        if nbits < 8:
-            return np.uint8 if asuint else np.int16
+        if asuint:
+            if nbits <= 8:
+                return np.uint8
+            if nbits <= 16:
+                return np.uint16
+            if nbits <= 32:
+                return np.uint32
+            return np.uint64
         if nbits < 16:
-            return np.uint16 if asuint else np.int16
+            return np.int16
         if nbits < 32:
-            return np.uint32 if asuint else np.int32
-        return np.uint64 if asuint else np.int64
+            return np.int32
+        return np.int64
 
     @classmethod
     def flagged(cls, value, flag=None, exclude=None, and_not=None):
