@@ -1,0 +1,52 @@
+[project]
+name = "bitmask"
+dynamic = ["version"]
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Kyle Westfall", email = "westfall@ucolick.org" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=2.4.6",
+]
+
+[project.optional-dependencies]
+fits = [
+    "astropy>=8.0.3",
+]
+
+[build-system]
+requires = [
+    "setuptools>=65",
+    "setuptools_scm>=8",
+]
+build-backend = "setuptools.build_meta"
+
+# The version comes from the git tags; version.py is written at build time and is
+# not tracked.
+[tool.setuptools_scm]
+version_file = "src/bitmask/version.py"
+
+# Rebuild the project (and so rewrite version.py) when the commit or tags change,
+# not only when pyproject.toml does.
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { git = { commit = true, tags = true } }]
+
+# Lint only: check code lines at 99 characters (E501) and docstring and comment lines at 79
+# (W505), plus the syntax errors ruff always reports.  Never run `ruff format`; see AGENTS.md.
+[tool.ruff]
+line-length = 99
+
+[tool.ruff.lint]
+select = ["E501", "W505"]
+
+[tool.ruff.lint.pycodestyle]
+max-doc-length = 79
+
+[dependency-groups]
+dev = [
+    "astropy>=8.0.3",
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]

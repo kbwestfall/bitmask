@@ -1,0 +1,16 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Written by setuptools_scm at build time
+src/bitmask/version.py
+
+# Virtual environments
+.venv
+
+# Tool caches
+.pytest_cache/
