@@ -6,6 +6,8 @@ readme = "README.md"
 authors = [
     { name = "Kyle Westfall", email = "westfall@ucolick.org" }
 ]
+license = "BSD-3-Clause"
+license-files = ["LICENSE.md", "licenses/*"]
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=2.4.6",
@@ -18,7 +20,7 @@ fits = [
 
 [build-system]
 requires = [
-    "setuptools>=65",
+    "setuptools>=77",
     "setuptools_scm>=8",
 ]
 build-backend = "setuptools.build_meta"
@@ -43,6 +45,12 @@ select = ["E501", "W505"]
 
 [tool.ruff.lint.pycodestyle]
 max-doc-length = 79
+
+# The README examples are run as doctests, so that they stay correct.
+[tool.pytest.ini_options]
+testpaths = ["tests", "README.md"]
+addopts = "--doctest-glob=README.md"
+doctest_optionflags = "NORMALIZE_WHITESPACE ELLIPSIS"
 
 [dependency-groups]
 dev = [
