@@ -65,14 +65,32 @@ The header methods (:func:`BitMask.to_header`, :func:`BitMask.parse_header`,
 :class:`astropy.io.fits.Header`.  ``astropy`` is an optional dependency,
 installed with the ``fits`` extra, and is imported only when a new header has
 to be created.
+
+:func:`BitMask.to_header` writes one card per bit, plus a fingerprint:
+
+.. code-block:: text
+
+    PIXBIT00= 'NODATA  '           / Pixel has no data
+    PIXBIT01= 'SATURATED'          / Pixel is saturated
+    PIXBITH = 'c82f0b2f7589c237'   / Fingerprint of the bit definitions
+
+The bit number is always two digits, so a keyword never changes as bits are
+added, and the ``prefix`` is at most 6 characters, so that every keyword fits
+the standard 8.  The fingerprint is a hash of the bit names and descriptions
+(see :func:`BitMask.fingerprint`), which lets :func:`BitMask.validate_header`
+notice a description that changed while its name stayed the same.
 """
 
+import hashlib
+import json
+import re
 import textwrap
 from typing import ClassVar
+import warnings
 
 import numpy as np
 
-from .exceptions import BitMaskError, BitMaskCodingError
+from .exceptions import BitMaskError, BitMaskCodingError, BitMaskWarning
 
 
 __all__ = ['BitMask', 'BitMaskArray', 'RETIRED_BIT_PREFIX']
@@ -85,6 +103,36 @@ Prefix marking a retired bit in its description.
 A retired bit keeps its position and its description, so that masks written
 before it was retired remain interpretable; see the module documentation.
 """
+
+
+def _prefix_problem(prefix):
+    """
+    Describe what, if anything, makes a header keyword prefix invalid.
+
+    A FITS keyword is at most 8 characters, drawn from upper-case letters,
+    digits, hyphen and underscore.  The bit keywords append a two-digit bit
+    number to the prefix, and the fingerprint keyword appends ``H``, so the
+    prefix is limited to 6 characters.  ``astropy`` upper-cases keywords as it
+    writes them, so a lower-case prefix would write keywords that the prefix
+    then fails to match on reading.
+
+    Parameters
+    ----------
+    prefix : str
+        The keyword prefix.
+
+    Returns
+    -------
+    str, None
+        None if the prefix is valid, otherwise a description of the problem.
+    """
+    if not isinstance(prefix, str) or re.fullmatch(r'[A-Z0-9_-]{1,6}', prefix) is None:
+        return (
+            f'The header keyword prefix {prefix!r} is invalid: it must be 1 to 6 characters, '
+            'each an upper-case letter, digit, hyphen or underscore, so that the prefix plus '
+            'a two-digit bit number is a valid 8-character FITS keyword.'
+        )
+    return None
 
 
 def _fits_comment(keyword, value, comment):
@@ -146,6 +194,10 @@ class BitMask:
     prefix: ClassVar[str] = 'BIT'
     """
     Prefix used for the FITS header keywords recording the bit definitions.
+
+    At most 6 characters, each an upper-case letter, digit, hyphen or
+    underscore.  Bit ``n`` is recorded as ``{prefix}{n:02d}`` and the
+    fingerprint as ``{prefix}H``.
     """
 
     bits: ClassVar[dict] = {}
@@ -172,7 +224,8 @@ class BitMask:
         Raises
         ------
         BitMaskCodingError
-            Raised if the subclass declares more than 64 bits.
+            Raised if the subclass declares more than 64 bits, or an invalid
+            header keyword ``prefix``.
         """
         super().__init_subclass__(**kwargs)
         if len(cls.bits) > 64:
@@ -180,6 +233,9 @@ class BitMask:
                 f'{cls.__name__} declares {len(cls.bits)} bits; at most 64 are allowed, since '
                 'the mask must fit in a 64-bit integer.'
             )
+        problem = _prefix_problem(cls.prefix)
+        if problem is not None:
+            raise BitMaskCodingError(f'{cls.__name__}: {problem}')
         cls.nbits = len(cls.bits)
         cls.max_value = (1 << cls.nbits) - 1
 
@@ -608,9 +664,69 @@ class BitMask:
             print(' ')
 
     @classmethod
+    def _resolve_prefix(cls, prefix):
+        """
+        Return the header keyword prefix to use, checking an override.
+
+        Parameters
+        ----------
+        prefix : str, None
+            A prefix overriding :attr:`prefix`, or None to use the class's own.
+
+        Returns
+        -------
+        str
+            The prefix.
+
+        Raises
+        ------
+        BitMaskError
+            Raised if the override is not a valid prefix.
+        """
+        if prefix is None:
+            return cls.prefix
+        problem = _prefix_problem(prefix)
+        if problem is not None:
+            raise BitMaskError(problem)
+        return prefix
+
+    @classmethod
+    def fingerprint(cls):
+        """
+        Return a short hash of the bit names and descriptions, in bit order.
+
+        :func:`validate_header` compares names and positions, which catches a
+        bit inserted, removed or renamed.  It cannot catch a bit whose meaning
+        changed while its name stayed the same; comparing this fingerprint
+        can.
+
+        Retiring a bit does not change the fingerprint: the
+        :data:`RETIRED_BIT_PREFIX` is ignored, since retirement is exactly the
+        change that files written beforehand must survive.
+
+        Returns
+        -------
+        str
+            The first 16 hexadecimal digits of the SHA-256 hash of the
+            definitions.
+        """
+        definitions = []
+        for key in cls.all_keys():
+            descr = cls.bits[key]
+            if descr.startswith(RETIRED_BIT_PREFIX):
+                descr = descr[len(RETIRED_BIT_PREFIX):].lstrip()
+            definitions.append([key, descr])
+        encoded = json.dumps(definitions, ensure_ascii=False).encode('utf-8')
+        return hashlib.sha256(encoded).hexdigest()[:16]
+
+    @classmethod
     def to_dict(cls, prefix=None):
         """
         Return the bit definitions as a dictionary keyed for a FITS header.
+
+        Bit ``n`` is keyed as ``{prefix}{n:02d}``.  The number is always two
+        digits, whatever the number of bits, so that a bit's keyword never
+        changes as bits are added.
 
         Parameters
         ----------
@@ -622,15 +738,19 @@ class BitMask:
         dict
             Mapping of header keyword to bit name.
 
+        Raises
+        ------
+        BitMaskError
+            Raised if ``prefix`` is given and is not a valid prefix.
+
         Notes
         -----
         Retired bits are included.  What is recorded is the bit *layout*, and
         a mask written before a bit was retired still has that bit set;
         omitting it would make every such file fail :func:`validate_header`.
         """
-        _prefix = cls.prefix if prefix is None else prefix
-        ndig = len(str(max(len(cls.bits) - 1, 1)))
-        return {f'{_prefix}{str(cls.bit(key)).zfill(ndig)}': key for key in cls.all_keys()}
+        _prefix = cls._resolve_prefix(prefix)
+        return {f'{_prefix}{cls.bit(key):02d}': key for key in cls.all_keys()}
 
     @classmethod
     def to_header(cls, hdr=None, prefix=None):
@@ -639,7 +759,8 @@ class BitMask:
 
         Writing the definitions alongside the mask is what makes a stored mask
         interpretable later, and is what :func:`validate_header` checks
-        against.
+        against.  One card is written per bit (see :func:`to_dict`), plus
+        ``{prefix}H`` holding the :func:`fingerprint`.
 
         Parameters
         ----------
@@ -658,7 +779,10 @@ class BitMask:
         ------
         ImportError
             Raised if ``hdr`` is None and ``astropy`` is not installed.
+        BitMaskError
+            Raised if ``prefix`` is given and is not a valid prefix.
         """
+        _prefix = cls._resolve_prefix(prefix)
         if hdr is None:
             # astropy is optional (the fits extra), so it is imported only
             # when a header has to be created.
@@ -674,14 +798,19 @@ class BitMask:
             _hdr = fits.Header()
         else:
             _hdr = hdr
-        for keyword, key in cls.to_dict(prefix=prefix).items():
+        for keyword, key in cls.to_dict(prefix=_prefix).items():
             _hdr[keyword] = (key, _fits_comment(keyword, key, cls.bits[key]))
+        _hdr[f'{_prefix}H'] = (cls.fingerprint(), 'Fingerprint of the bit definitions')
         return _hdr
 
     @classmethod
     def parse_header(cls, hdr, prefix=None):
         """
         Read bit definitions from a FITS header.
+
+        Any keyword made of the prefix and a bit number is read, so a file
+        written with bit numbers of a different width (for example
+        ``PIXBIT1`` rather than ``PIXBIT01``) is still understood.
 
         Parameters
         ----------
@@ -694,8 +823,13 @@ class BitMask:
         -------
         dict
             Mapping of bit value to bit name, as recorded in the header.
+
+        Raises
+        ------
+        BitMaskError
+            Raised if ``prefix`` is given and is not a valid prefix.
         """
-        _prefix = cls.prefix if prefix is None else prefix
+        _prefix = cls._resolve_prefix(prefix)
         found = {}
         for keyword in hdr.keys():
             if not keyword.startswith(_prefix):
@@ -716,6 +850,12 @@ class BitMask:
         renamed since, every stored value is silently reinterpreted, so the
         mismatch is reported rather than tolerated.
 
+        If the header also records a :func:`fingerprint` and it differs from
+        this class's, a description changed while its name stayed the same.
+        That is reported as a :class:`~bitmask.BitMaskWarning`, not an error,
+        since a reworded description usually leaves the meaning unchanged.  A
+        header without a fingerprint is checked by name only.
+
         Parameters
         ----------
         hdr : :class:`astropy.io.fits.Header`
@@ -726,15 +866,21 @@ class BitMask:
         Raises
         ------
         BitMaskError
-            Raised if the header records no bits for this prefix, or records
-            bits that disagree with the class declaration.
+            Raised if ``prefix`` is given and is not a valid prefix, if the
+            header records no bits for the prefix, or if it records bits that
+            disagree with the class declaration.
+
+        Warns
+        -----
+        BitMaskWarning
+            Issued if the bit names match but the fingerprint does not.
         """
-        found = cls.parse_header(hdr, prefix=prefix)
+        _prefix = cls._resolve_prefix(prefix)
+        found = cls.parse_header(hdr, prefix=_prefix)
         if len(found) == 0:
             raise BitMaskError(
-                'Header records no bit definitions with the prefix '
-                f'{cls.prefix if prefix is None else prefix}, so its mask values cannot be '
-                'interpreted.'
+                f'Header records no bit definitions with the prefix {_prefix}, so its mask '
+                'values cannot be interpreted.'
             )
         expected = {cls.bit(key): key for key in cls.all_keys()}
         if found != expected:
@@ -749,7 +895,15 @@ class BitMask:
                 + '; '.join(differences)
                 + '.  Mask values written under different definitions mean different things.'
             )
-
+        keyword = f'{_prefix}H'
+        if keyword in hdr and hdr[keyword] != cls.fingerprint():
+            warnings.warn(
+                f'The bit names in the file match {cls.__name__}, but its fingerprint '
+                f'({keyword} = {hdr[keyword]!r}) does not match {cls.fingerprint()!r}: at least '
+                'one bit description has changed since the file was written.  Check that '
+                'each bit still means what it did.',
+                BitMaskWarning, stacklevel=2
+            )
 
 class BitMaskArray:
     """

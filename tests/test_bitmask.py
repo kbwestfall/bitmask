@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from bitmask import (
-    RETIRED_BIT_PREFIX, BitMask, BitMaskArray, BitMaskCodingError, BitMaskError
+    RETIRED_BIT_PREFIX, BitMask, BitMaskArray, BitMaskCodingError, BitMaskError, BitMaskWarning
 )
 
 
@@ -322,23 +322,26 @@ def test_consolidate():
 def test_header_round_trip():
     """Bit definitions are written to and read back from a header."""
     hdr = ExampleBitMask.to_header()
-    assert hdr['EXBIT0'] == 'NODATA', 'Bit name was not written under its numbered keyword'
-    assert hdr.comments['EXBIT0'] == 'Pixel has no data', \
+    assert hdr['EXBIT00'] == 'NODATA', 'Bit name was not written under its numbered keyword'
+    assert hdr.comments['EXBIT00'] == 'Pixel has no data', \
         'Bit description was not written as the keyword comment'
+    assert hdr['EXBITH'] == ExampleBitMask.fingerprint(), \
+        'The fingerprint of the definitions was not written'
     assert ExampleBitMask.parse_header(hdr) == {
         0: 'NODATA', 1: 'CR', 2: 'OLDFLAG', 3: 'LOWSNR'
     }, 'Parsing the header did not recover the full written bit layout'
     ExampleBitMask.validate_header(hdr)
 
 
-def test_retiring_a_bit_does_not_invalidate_existing_files():
+def test_retiring_a_bit_does_not_invalidate_existing_files(recwarn):
     """
-    A file written before a bit was retired still validates.
+    A file written before a bit was retired still validates, without warning.
 
     This is the whole point of retiring rather than deleting: the older mask
     has that bit set, and must remain readable.  Omitting retired bits from the
     header record would make every such file fail validation -- turning the
-    mechanism that preserves old files into one that rejects them.
+    mechanism that preserves old files into one that rejects them.  For the
+    same reason, the retirement marker is left out of the fingerprint.
     """
     class BeforeRetirement(BitMask):
         prefix = 'EXBIT'
@@ -353,6 +356,8 @@ def test_retiring_a_bit_does_not_invalidate_existing_files():
     hdr = BeforeRetirement.to_header()
     # ... is still valid against the class that has since retired it
     ExampleBitMask.validate_header(hdr)
+    assert len(recwarn.list) == 0, \
+        f'Retiring a bit made older files warn: {[str(w.message) for w in recwarn.list]}'
 
 
 def test_long_descriptions_do_not_warn(recwarn):
@@ -375,9 +380,9 @@ def test_long_descriptions_do_not_warn(recwarn):
     hdr = Verbose.to_header()
     assert len(recwarn.list) == 0, \
         f'Writing a long description warned: {[str(w.message) for w in recwarn.list]}'
-    assert hdr['VRB0'] == 'AVERYLONGBITNAME', \
+    assert hdr['VRB00'] == 'AVERYLONGBITNAME', \
         'The bit name, which is what the mapping needs, must never be truncated'
-    assert hdr.comments['VRB0'].endswith('...'), \
+    assert hdr.comments['VRB00'].endswith('...'), \
         'An over-long description should be marked as truncated'
     Verbose.validate_header(hdr)
 
@@ -420,6 +425,127 @@ def test_validate_header_detects_renumbering():
     hdr = ExampleBitMask.to_header()
     with pytest.raises(BitMaskError, match='do not match'):
         Renumbered.validate_header(hdr)
+
+
+def test_keywords_do_not_change_as_bits_are_added():
+    """
+    A bit's keyword is the same whether the mask has 10 bits or 64.
+
+    With the bit number padded only to the width of the largest one, adding
+    an eleventh bit would rename every keyword (BIT9 to BIT09).
+    """
+    class TenBits(BitMask):
+        bits = {f'B{i}': f'Bit {i}' for i in range(10)}
+
+    class ElevenBits(BitMask):
+        bits = {f'B{i}': f'Bit {i}' for i in range(11)}
+
+    ten, eleven = TenBits.to_dict(), ElevenBits.to_dict()
+    assert all(eleven[keyword] == name for keyword, name in ten.items()), \
+        'Adding a bit changed the keywords of the existing bits'
+    assert list(Full64BitMask.to_dict())[-1] == 'F63', 'Bit 63 should be keyed as F63'
+
+
+def test_single_digit_keywords_still_validate():
+    """
+    A header written with unpadded bit numbers (EXBIT0) is still understood.
+
+    The bit number is parsed as an integer, so files written before the
+    keywords were padded to two digits remain readable.
+    """
+    hdr = fits.Header()
+    for i, name in enumerate(ExampleBitMask.all_keys()):
+        hdr[f'EXBIT{i}'] = name
+    ExampleBitMask.validate_header(hdr)
+
+
+@pytest.mark.parametrize('prefix', ['TOOLONG', 'pixbit', 'PIX BT', ''])
+def test_invalid_prefix_fails_when_the_class_is_declared(prefix):
+    """
+    A prefix that cannot form a valid FITS keyword is rejected at declaration.
+
+    At most 6 characters leave room for the two-digit bit number within the
+    8-character keyword limit.  Lower case is rejected because astropy
+    upper-cases keywords as it writes them, so the prefix would no longer
+    match them on reading.
+    """
+    declared = prefix
+    with pytest.raises(BitMaskCodingError, match='prefix'):
+        class Invalid(BitMask):
+            prefix = declared
+            bits = {'A': 'a'}
+
+
+def test_invalid_prefix_override_is_rejected():
+    """A prefix passed to a header method is checked like a declared one."""
+    with pytest.raises(BitMaskError, match='prefix'):
+        ExampleBitMask.to_header(prefix='TOOLONG')
+    with pytest.raises(BitMaskError, match='prefix'):
+        ExampleBitMask.validate_header(fits.Header(), prefix='TOOLONG')
+
+
+def test_header_keywords_never_need_hierarch(recwarn):
+    """
+    With a 6-character prefix and all 64 bits, every keyword is standard.
+
+    Longer keywords make astropy write HIERARCH cards, with a warning for
+    each.
+    """
+    class Widest(BitMask):
+        prefix = 'ABCDEF'
+        bits = {f'B{i}': f'Bit {i}' for i in range(64)}
+
+    hdr = Widest.to_header()
+    assert len(recwarn.list) == 0, \
+        f'Writing the header warned: {[str(w.message) for w in recwarn.list][:3]}'
+    assert all(len(keyword) <= 8 for keyword in hdr.keys()), \
+        'A keyword exceeded the standard 8 characters'
+
+
+def test_fingerprint_ignores_retirement_but_not_rewording():
+    """
+    The fingerprint changes when a description does, but not on retirement.
+    """
+    class Reworded(BitMask):
+        prefix = 'EXBIT'
+        bits = {**ExampleBitMask.bits, 'CR': 'Pixel hit by a particle'}
+
+    class Unretired(BitMask):
+        prefix = 'EXBIT'
+        bits = {
+            **ExampleBitMask.bits,
+            'OLDFLAG': ExampleBitMask.bits['OLDFLAG'][len(RETIRED_BIT_PREFIX):].lstrip()
+        }
+
+    assert Reworded.fingerprint() != ExampleBitMask.fingerprint(), \
+        'Changing a description did not change the fingerprint'
+    assert Unretired.fingerprint() == ExampleBitMask.fingerprint(), \
+        'Retiring a bit changed the fingerprint'
+
+
+def test_changed_description_warns():
+    """
+    Matching names with a different fingerprint is a warning, not an error.
+
+    The names and positions say the layout is the same, so the values can be
+    read; but a description changed, so a bit may no longer mean what it did.
+    """
+    class Reworded(BitMask):
+        prefix = 'EXBIT'
+        bits = {**ExampleBitMask.bits, 'CR': 'Pixel hit by a particle'}
+
+    hdr = ExampleBitMask.to_header()
+    with pytest.warns(BitMaskWarning, match='fingerprint'):
+        Reworded.validate_header(hdr)
+
+
+def test_header_without_fingerprint_validates_quietly(recwarn):
+    """A header written without a fingerprint is checked by name alone."""
+    hdr = ExampleBitMask.to_header()
+    del hdr['EXBITH']
+    ExampleBitMask.validate_header(hdr)
+    assert len(recwarn.list) == 0, \
+        f'A header without a fingerprint warned: {[str(w.message) for w in recwarn.list]}'
 
 
 def test_validate_header_detects_missing_definitions():

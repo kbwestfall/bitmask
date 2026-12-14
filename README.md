@@ -60,10 +60,10 @@ raises `BitMaskCodingError` when the class is defined.
 > written. Add new bits at the end, and retire bits rather than removing them
 > (see below).
 
-`prefix` is used for the FITS header keywords, which add the bit number,
-zero-padded to the width of the largest one. Keep the result to 8 characters
-or fewer: `PIXBIT` with 3 bits gives `PIXBIT0` to `PIXBIT2`, and with 64 bits
-`PIXBIT00` to `PIXBIT63`.
+`prefix` is used for the FITS header keywords (see below). It must be 1 to 6
+characters, each an upper-case letter, digit, hyphen or underscore, so that the
+keywords fit the FITS limit of 8 characters; an invalid prefix raises
+`BitMaskCodingError` when the class is defined.
 
 All the operations are class methods, so a `BitMask` is never instantiated:
 
@@ -185,22 +185,30 @@ validate. The description is kept because those files may have the bit set.
 
 This needs `astropy`, installed with the `fits` extra.
 
-`to_header()` records the bit definitions as one card per bit: the keyword is
-`prefix` plus the bit number, the value is the bit name, and the comment is the
-description, truncated to fit the card if necessary:
+`to_header()` records the bit definitions as one card per bit, plus a
+fingerprint:
 
 ```python
 >>> from astropy.io import fits
 >>> hdr = mask.to_header()
 >>> hdr
-PIXBIT0 = 'NODATA  '           / Pixel has no data
-PIXBIT1 = 'SATURATED'          / Pixel is saturated
-PIXBIT2 = 'COSMICRAY'          / Pixel is affected by a cosmic ray
+PIXBIT00= 'NODATA  '           / Pixel has no data
+PIXBIT01= 'SATURATED'          / Pixel is saturated
+PIXBIT02= 'COSMICRAY'          / Pixel is affected by a cosmic ray
+PIXBITH = '63aad72ed2471d4d'   / Fingerprint of the bit definitions
 >>> hdu = fits.ImageHDU(data=mask.mask, header=hdr, name='MASK')
 
 ```
 
-Pass an existing header as `hdr` to add the cards to it in place.
+- **One card per bit:** the keyword is `prefix` plus the bit number, always two
+  digits (`PIXBIT00` to `PIXBIT63`), so a bit's keyword never changes as bits
+  are added. The value is the bit name, and the comment is the description,
+  truncated to fit the card if necessary.
+- **The fingerprint**, `{prefix}H`, is a short hash of every bit's name and
+  description, returned by `fingerprint()`. Retiring a bit doesn't change it.
+
+Pass an existing header as `hdr` to add the cards to it in place, and `prefix`
+to use a prefix other than the class's own.
 
 When reading a mask back, check its header against the class before using the
 values:
@@ -220,23 +228,26 @@ BitMaskError: Bit definitions in the file do not match Reordered: bit 1: file ha
 'SATURATED', Reordered has 'COSMICRAY'; ...
 ```
 
+If the names all match but the header's fingerprint doesn't, a description has
+changed while its name stayed the same. The values can still be read, so this
+issues a `BitMaskWarning` rather than raising; check that each bit still means
+what it did. A header without a fingerprint is checked by name only, and
+headers written with unpadded bit numbers (`PIXBIT0`) are still understood.
+
 `parse_header(hdr)` returns the recorded definitions as a dictionary of bit
 number to name, and `to_dict()` gives the keyword-to-name mapping that
 `to_header` writes.
 
-### Exceptions
+### Exceptions and warnings
 
 - `BitMaskError`: an invalid flag or header. It is the base class of every
   exception the package raises.
-- `BitMaskCodingError`: a mask class declared incorrectly, such as a
-  `BitMaskArray` subclass that doesn't set `bitmask`.
-
-### Known limitations
-
-This will be fixed; until then, avoid it:
-
-- Header keywords longer than 8 characters are not caught; `astropy` writes
-  them as HIERARCH cards, with a warning for each.
+- `BitMaskCodingError`: a mask class declared incorrectly, such as one with
+  more than 64 bits or an invalid `prefix`, or a `BitMaskArray` subclass that
+  doesn't set `bitmask`.
+- `BitMaskWarning`: stored definitions that may not mean what the class says.
+  To treat it as an error, use
+  `warnings.simplefilter('error', bitmask.BitMaskWarning)`.
 
 ## Development
 
