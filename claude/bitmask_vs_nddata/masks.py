@@ -3,7 +3,7 @@ The example CCD bad-pixel mask, declared both with :class:`bitmask.BitMask`
 and with :class:`astropy.nddata.bitmask.BitFlagNameMap`.
 
 The other scripts in this directory import from this module.  See
-``bitmask_vs_nddata.md`` at the top of the repository.
+``bitmask_vs_nddata.md`` in the parent directory, ``claude/``.
 """
 import numpy as np
 from astropy.nddata.bitmask import BitFlagNameMap
@@ -13,7 +13,7 @@ from bitmask import BitMask, BitMaskArray
 
 class ImageBitMask(BitMask):
     """
-    Bad-pixel flags for a CCD image, as declared in ``example.txt``.
+    Bad-pixel flags for a CCD image: the example mask of the comparison.
     """
     prefix = 'MASK'
     bits = {

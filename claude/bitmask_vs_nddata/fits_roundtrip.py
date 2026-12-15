@@ -12,7 +12,7 @@ The four ways:
    :class:`astropy.nddata.FlagCollection`.
 
 Prints the ``bitmask`` header cards, then a Markdown table.  Run with
-``uv run python bitmask_vs_nddata/fits_roundtrip.py``.
+``uv run python claude/bitmask_vs_nddata/fits_roundtrip.py``.
 """
 import tempfile
 from pathlib import Path

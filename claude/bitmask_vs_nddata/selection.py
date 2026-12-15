@@ -5,7 +5,7 @@ each pair of expressions gives the same boolean array.
 
 Prints a Markdown table of the tasks, the expression used on each side, and
 whether the results agree.  Run with
-``uv run python bitmask_vs_nddata/selection.py``.
+``uv run python claude/bitmask_vs_nddata/selection.py``.
 """
 import numpy as np
 from astropy.nddata.bitmask import bitfield_to_boolean_mask

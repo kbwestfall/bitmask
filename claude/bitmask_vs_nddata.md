@@ -19,20 +19,20 @@ approach can be weighed. It sets out pros and cons and does not make a recommend
 
 **Reproducing it.**
 
-- The `>>>` examples run as doctests:
-  `uv run pytest --doctest-glob=bitmask_vs_nddata.md bitmask_vs_nddata.md`.
+- The `>>>` examples run as doctests, from the top of the repository:
+  `uv run pytest --doctest-glob=bitmask_vs_nddata.md claude/bitmask_vs_nddata.md`.
 - The longer results come from the scripts in [`bitmask_vs_nddata/`](bitmask_vs_nddata/). Each
-  section names the script for its results. Run them with
-  `uv run python bitmask_vs_nddata/<script>.py`.
+  section names the script for its results. Run them from the top of the repository with
+  `uv run python claude/bitmask_vs_nddata/<script>.py`.
 
 ---
 
 ## 0. The example mask, declared both ways
 
-`ImageBitMask` comes from `example.txt`: seven bad-pixel flags for a CCD image. In astropy,
-the equivalent is a `BitFlagNameMap` subclass, here called `ImageDQ`. It gives each flag its
-*value*, a power of two, where `BitMask` gives it a *position*. The two declarations are also
-in [`masks.py`](bitmask_vs_nddata/masks.py).
+`ImageBitMask`, declared in [`masks.py`](bitmask_vs_nddata/masks.py), holds seven bad-pixel
+flags for a CCD image. In astropy, the equivalent is a `BitFlagNameMap` subclass, here called
+`ImageDQ`, also in `masks.py`. It gives each flag its *value*, a power of two, where `BitMask`
+gives it a *position*.
 
 ```python
 >>> import numpy as np

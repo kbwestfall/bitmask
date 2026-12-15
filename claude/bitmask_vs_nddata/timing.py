@@ -8,8 +8,8 @@ run several times and the best time is reported, which is the least affected
 by other activity on the machine.
 
 Prints the versions used and a Markdown table.  Run with
-``uv run python bitmask_vs_nddata/timing.py``.  The numbers depend on the
-machine; they are a snapshot, not a benchmark.
+``uv run python claude/bitmask_vs_nddata/timing.py``.  The numbers depend on
+the machine; they are a snapshot, not a benchmark.
 """
 import platform
 import timeit

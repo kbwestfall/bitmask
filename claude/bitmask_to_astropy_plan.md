@@ -3,6 +3,11 @@
 **Status:** approved for implementation, revision 15 (2026-12-15). Nothing has been
 implemented yet; Phase 0 is next. §11 records the decisions, and §12 the questions left open.
 
+**Where things are.** This plan, `bitmask_development.md`, `bitmask_vs_nddata.md` and the
+`bitmask_vs_nddata/` scripts are in `claude/`, and are named here relative to it. Every other
+path (`src/`, `tests/`, `README.md`, `AGENTS.md`, …) is relative to the top of the repository,
+which is also where commands are run.
+
 ## 1. Goal and constraints
 
 The end product is an Astropy Proposal for Enhancement (APE) that:

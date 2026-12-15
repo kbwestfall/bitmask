@@ -4,7 +4,7 @@ Run edge cases through :class:`bitmask.BitMask` and through
 
 Prints a Markdown table with one row per case: the expression run on each
 side, and its result or the exception it raised.  Run with
-``uv run python bitmask_vs_nddata/edge_cases.py``.
+``uv run python claude/bitmask_vs_nddata/edge_cases.py``.
 """
 import warnings
 

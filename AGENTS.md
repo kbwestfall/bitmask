@@ -1,8 +1,8 @@
 # bitmask — working notes for agents
 
 `bitmask` provides `BitMask` and `BitMaskArray`, extracted from `dc3/core/bitmask.py`, which
-was itself adapted from PypeIt (BSD-3). `bitmask_development.md` describes the module as it
-stands, the defects to fix, and the decisions that remain open.
+was itself adapted from PypeIt (BSD-3). `claude/bitmask_development.md` describes the module as
+it stands, the defects to fix, and the decisions that remain open.
 
 These conventions combine the agent notes of PypeIt, `pipnick` and `dc3`.
 
