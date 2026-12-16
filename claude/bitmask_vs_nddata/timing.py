@@ -16,7 +16,7 @@ import platform
 import timeit
 
 import numpy as np
-from masks import ImageBitMask, ImageDQ, ImageMask
+from masks import ImageBitMask, ImageDQ
 
 import astropy
 import bitmask
@@ -32,7 +32,7 @@ def timing_tasks():
     list
         One tuple per task: a description, the ``bitmask`` expression and the
         ``astropy`` expression, each evaluated with ``m`` bound to the mask
-        array and ``mask`` to the same array wrapped in an ``ImageMask``.
+        array and ``mask`` to the same array wrapped in an ``ImageBitMask``.
     """
     return [
         ("Any flag set", "ImageBitMask.flagged(m)", "bitfield_to_boolean_mask(m)"),
@@ -43,7 +43,7 @@ def timing_tasks():
         ),
         (
             "One flag, by attribute",
-            "mask.SATURATED",
+            "np.asarray(mask.SATURATED)",
             "bitfield_to_boolean_mask(m, ignore_flags='~SATURATED', flag_name_map=ImageDQ)",
         ),
         (
@@ -56,7 +56,7 @@ def timing_tasks():
         ),
         (
             "Any flag except `USER`",
-            "ImageBitMask.flagged(m, exclude='USER')",
+            "ImageBitMask.flagged(m, flag=ImageBitMask.any_of().without('USER'))",
             "bitfield_to_boolean_mask(m, ignore_flags='USER', flag_name_map=ImageDQ)",
         ),
         (
@@ -100,7 +100,7 @@ def main():
     namespace = {
         "np": np,
         "m": m,
-        "mask": ImageMask(m),
+        "mask": ImageBitMask(m),
         "ImageBitMask": ImageBitMask,
         "ImageDQ": ImageDQ,
         "bitfield_to_boolean_mask": bitfield_to_boolean_mask,

@@ -1,8 +1,10 @@
 # bitmask — working notes for agents
 
-`bitmask` provides `BitMask` and `BitMaskArray`, extracted from `dc3/core/bitmask.py`, which
-was itself adapted from PypeIt (BSD-3). `claude/bitmask_development.md` describes the module as
-it stands, the defects to fix, and the decisions that remain open.
+`bitmask` provides `BitMask`, with `BitSelector` and `BitPlane`, extracted from
+`dc3/core/bitmask.py`, which was itself adapted from PypeIt (BSD-3). `BitMaskArray`, its
+former array class, was merged into `BitMask` in Phase 1 of the plan.
+`claude/bitmask_development.md` describes the module as it was extracted, the defects to fix,
+and the decisions that were open then.
 
 These conventions combine the agent notes of PypeIt, `pipnick` and `dc3`. The code follows
 astropy's style, so that `src/bitmask/bitmask.py` can move into `astropy.nddata`;

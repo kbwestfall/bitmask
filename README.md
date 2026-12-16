@@ -1,10 +1,12 @@
 # bitmask
 
-Named bit flags for integer masks. `BitMask` declares what each bit means, and
-`BitMaskArray` pairs an integer array with those definitions so that flags can
-be read and set by name. The bit definitions can be recorded in a FITS header
-and checked when a mask is read back, so that a stored mask is never
-reinterpreted under different definitions.
+Named bit flags for integer masks. A subclass of `BitMask` declares what each
+bit means; the class interprets raw integer arrays, and an instance holds one,
+so that flags can be read and set by name. To `numpy`, an instance behaves as
+the boolean array of flagged elements, so it works wherever a boolean mask
+does. The bit definitions can be recorded in a FITS header and checked when a
+mask is read back, so that a stored mask is never reinterpreted under
+different definitions.
 
 `bitmask` is adapted from the bitmask classes in
 [PypeIt](https://github.com/pypeit/PypeIt) (BSD 3-Clause); see
@@ -46,7 +48,7 @@ Subclass `BitMask` and declare the bits as a mapping of name to description:
 
 ```
 
-A bit's value is its position in the mapping: `NODATA` is bit 0, `SATURATED`
+A bit's position is its position in the mapping: `NODATA` is bit 0, `SATURATED`
 bit 1 and `COSMICRAY` bit 2. A mask can have up to 64 bits; declaring more
 raises `BitMaskCodingError` when the class is defined.
 
@@ -55,12 +57,17 @@ raises `BitMaskCodingError` when the class is defined.
 > written. Add new bits at the end, and retire bits rather than removing them
 > (see below).
 
-`prefix` is used for the FITS header keywords (see below). It must be 1 to 6
-characters, each an upper-case letter, digit, hyphen or underscore, so that the
-keywords fit the FITS limit of 8 characters; an invalid prefix raises
+Each bit becomes an attribute of the class, so a bit name must be a Python
+identifier of at most 68 characters, and can't be the name of a `BitMask`
+attribute or method (`flagged`, `shape`, `array`, …). `prefix` is used for the
+FITS header keywords (see below). It must be 1 to 6 characters, each an
+upper-case letter, digit, hyphen or underscore, so that the keywords fit the
+FITS limit of 8 characters. An invalid name or prefix raises
 `BitMaskCodingError` when the class is defined.
 
-All the operations are class methods, so a `BitMask` is never instantiated:
+The definition is fixed once the class exists: `bits` is read-only, and
+`bits`, `prefix` and the bit attributes can't be reassigned. Declare a
+subclass instead.
 
 ```python
 >>> PixelBitMask.bit('SATURATED')
@@ -68,7 +75,7 @@ All the operations are class methods, so a `BitMask` is never instantiated:
 >>> PixelBitMask.keys()
 ['NODATA', 'SATURATED', 'COSMICRAY']
 >>> PixelBitMask.minimum_dtype()
-<class 'numpy.int16'>
+<class 'numpy.uint8'>
 >>> PixelBitMask.info()
          Bit: NODATA = 0
  Description: Pixel has no data
@@ -76,75 +83,158 @@ All the operations are class methods, so a `BitMask` is never instantiated:
 
 ```
 
-`minimum_dtype()` never returns `int8`, because `astropy` can't write it to a
-FITS file. Pass `asuint=True` for an unsigned type. With 64 bits, a signed mask
-is `int64` and bit 63 is its sign bit, so a value with that bit set is
-negative; it is set, tested and reported like any other bit.
+`minimum_dtype()` returns the smallest unsigned type that holds every bit;
+pass `signed=True` for a signed type, which keeps its sign bit free (so `int8`
+holds 7 bits). With 64 bits, a signed mask is `int64` and bit 63 is its sign
+bit, so a value with that bit set is negative; it is set, tested and reported
+like any other bit.
 
-### Operating on integer values
+### Operating on raw values
 
-The operations work on single integers or on integer arrays, and return a new
-value with the same dtype:
+Called on the class, the operations take raw integer values first: a single
+integer, an integer array, or anything `np.asarray` turns into one. They
+return new values of the same type:
 
 ```python
 >>> value = np.zeros(4, dtype=PixelBitMask.minimum_dtype())
 >>> value = PixelBitMask.turn_on(value, 'SATURATED')
 >>> value[0] = PixelBitMask.turn_on(value[0], 'NODATA')
 >>> value
-array([3, 2, 2, 2], dtype=int16)
+array([3, 2, 2, 2], dtype=uint8)
 >>> PixelBitMask.flagged(value, flag='NODATA')
 array([ True, False, False, False])
->>> PixelBitMask.flagged(value, and_not='NODATA')
-array([False,  True,  True,  True])
 >>> PixelBitMask.flagged_bits(value[0])
 ['NODATA', 'SATURATED']
 >>> PixelBitMask.turn_off(value, 'SATURATED')
-array([1, 0, 0, 0], dtype=int16)
+array([1, 0, 0, 0], dtype=uint8)
+>>> PixelBitMask.flagged([0, 4])
+array([False,  True])
 
 ```
 
 | Method | What it does |
 |---|---|
-| `turn_on(value, flag)`, `turn_off(value, flag)`, `toggle(value, flag)` | Set, clear or invert one bit or a list of bits. |
-| `flagged(value, flag=None, exclude=None, and_not=None)` | True where any of `flag` is set. With no `flag`, tests every bit. `exclude` removes bits from those tested; `and_not` gives False wherever one of its bits is set. |
+| `turn_on(array, flag)`, `turn_off(array, flag)`, `toggle(array, flag)` | Set, clear or invert one bit or several. |
+| `flagged(array, flag=None)` | True where any of the selected bits is set. With no `flag`, tests every bit. |
 | `flagged_bits(value)` | The names of the bits set in a single value. |
-| `unpack(value, flag=None)` | One boolean array per bit. |
-| `consolidate(value, flag_set, consolidated_flag)` | Set one bit wherever any of `flag_set` is set. Unlike the others, this modifies `value` in place. |
+| `unpack(array, flag=None)` | One boolean array per bit. |
+| `consolidate(array, flag, consolidated_flag)` | Set one bit wherever any of `flag` is set. |
 
 Naming a bit that isn't declared raises `BitMaskError`, and so does using a
-bit that doesn't fit in the value's integer type, such as bit 9 on a `uint8`
+bit that doesn't fit in the values' integer type, such as bit 9 on a `uint8`
 array.
 
-### Mask arrays
+### Selecting bits
 
-`BitMaskArray` wraps an integer array and reads flags by name. Subclass it and
-set `bitmask`:
+`flag` takes a name, a list of names, or a `BitSelector`. Reading a bit
+attribute on the class gives a selector, and selectors combine:
 
 ```python
->>> from bitmask import BitMaskArray
->>> class PixelMask(BitMaskArray):
-...     bitmask = PixelBitMask
-...
->>> mask = PixelMask((2, 3))
->>> mask.turn_on('COSMICRAY', select=np.array([[True, False, False], [False, False, True]]))
->>> mask.COSMICRAY
-array([[ True, False, False],
-       [False, False,  True]])
->>> mask.flagged_bits((1, 2))
-['COSMICRAY']
->>> mask.dtype, mask.shape
-(dtype('int16'), (2, 3))
+>>> B = PixelBitMask
+>>> B.SATURATED
+<PixelBitMask.SATURATED: 0b10>
+>>> B.SATURATED | B.COSMICRAY
+<PixelBitMask.SATURATED|COSMICRAY: 0b110>
+>>> B.any_of().without(B.NODATA)
+<PixelBitMask.SATURATED|COSMICRAY: 0b110>
+>>> B.any_of(B.SATURATED).none_of(B.NODATA)
+<PixelBitMask.SATURATED: 0b10, none of NODATA: 0b1>
+>>> B.flagged(value, flag=B.any_of(B.SATURATED).none_of(B.NODATA))
+array([False,  True,  True,  True])
 
 ```
 
-- `PixelMask(shape)` creates a zeroed array of `minimum_dtype()`. Pass an
-  existing integer array instead to adopt it; it is not copied.
-- `turn_on(flag, select=None)` and `turn_off(flag, select=None)` modify the
-  array in place, at the elements `select` picks out, or everywhere if it is
-  omitted.
-- `flagged`, `flagged_bits` and `to_header` work as for `BitMask`.
-- `mask.mask` is the underlying array, and indexing (`mask[0]`) reads and
-  writes it directly.
+The three words mean the same wherever they appear:
+
+- `any_of`: the bits tested, of which at least one must be set. With no
+  arguments, every bit.
+- `without`: bits removed from those tested. An element with one of them set
+  can still be selected for another bit.
+- `none_of`: bits that must not be set. An element with one of them set is
+  never selected.
+
+The same selection can come from a dictionary, for example a table in a
+configuration file, and `to_dict()` gives the dictionary back:
+
+```python
+>>> selector = B.select(any_of=['SATURATED'], none_of='NODATA')
+>>> selector == B.any_of(B.SATURATED).none_of(B.NODATA)
+True
+>>> selector.to_dict()
+{'any_of': ['SATURATED'], 'none_of': ['NODATA']}
+
+```
+
+A selector is deliberately not an integer: comparing or combining it with raw
+values (`value == B.SATURATED`, `value & B.SATURATED`) raises `TypeError`,
+because testing a mask value for equality is a common mistake. `int(selector)`
+gives its combined value, and `B.from_value(6)` builds a selector from one.
+
+### Mask instances
+
+An instance holds an integer array, `mask.array`, and reads and sets bits by
+name:
+
+```python
+>>> mask = PixelBitMask(shape=(2, 3))
+>>> mask.COSMICRAY[0, 0] = True
+>>> mask.turn_on('SATURATED', select=(1, 2))
+>>> mask.array
+array([[4, 0, 0],
+       [0, 0, 2]], dtype=uint8)
+>>> mask.COSMICRAY[0, 0]
+np.True_
+>>> mask.flagged_bits((1, 2))
+['SATURATED']
+>>> mask
+PixelBitMask(shape=(2, 3), dtype=uint8; 2 of 6 flagged; SATURATED: 1, COSMICRAY: 1)
+
+```
+
+- **Making one:** `PixelBitMask(array)` wraps an existing integer array without
+  copying it; `PixelBitMask(shape=...)` makes a zeroed array of
+  `minimum_dtype()` (`signed=True` for a signed one); and `PixelBitMask()` has
+  no array until one is set with `mask.array = ...`.
+- **Bit attributes:** `mask.COSMICRAY` is a `BitPlane`, which computes
+  nothing until it's used. Indexing it tests only the elements selected, and
+  assigning to an index sets or clears the bit there. Assigning to the
+  attribute itself (`mask.COSMICRAY = selection`) sets the bit where the value
+  is True and clears it elsewhere. A plane is a live view of the mask; take a
+  snapshot with `mask.COSMICRAY.copy()`.
+- **The same methods as the class:** called on an instance, `flagged`,
+  `flagged_bits`, `unpack`, `turn_on`, `turn_off`, `toggle` and `consolidate`
+  work on `mask.array`. The ones that change values do so in place, at the
+  elements `select` picks out (everywhere if omitted), and return `None`.
+
+To `numpy`, an instance is the boolean array of flagged elements, so it works
+wherever a boolean mask does:
+
+```python
+>>> data = np.arange(6.).reshape(2, 3)
+>>> data[mask]
+array([0., 5.])
+>>> np.ma.array(data, mask=mask).sum()
+np.float64(10.0)
+>>> ~mask
+array([[False,  True,  True],
+       [ True,  True, False]])
+>>> np.asarray(mask, dtype=np.uint16)
+array([[4, 0, 0],
+       [0, 0, 2]], dtype=uint16)
+
+```
+
+- Asking for an integer type gives the bit values; a cast that could lose
+  bits raises `BitMaskError`.
+- Indexing with a slice returns an instance holding a view; indexing one
+  element returns whether it's flagged. Its value is `mask.array[i, j]`.
+- `|` between two masks of the same class combines their bits and returns a
+  mask. Every other operator, and `&` and `^`, work on the boolean view and
+  return a boolean array.
+- Assigning integers (`mask[0] = other.array[0]`) copies them; assigning
+  `True` or `False` raises, since it doesn't say which bit to set.
+- There's no `astype`: choose `mask.flagged().astype(...)` or
+  `mask.array.astype(...)`. `mask.identical(other)` compares whole masks.
 
 ### Retiring a bit
 
@@ -154,7 +244,7 @@ the description:
 
 ```python
 >>> from bitmask import RETIRED_BIT_PREFIX
->>> class PixelBitMask(BitMask):
+>>> class RetiredBitMask(BitMask):
 ...     prefix = 'PIXBIT'
 ...     bits = {
 ...         'NODATA': 'Pixel has no data',
@@ -162,19 +252,20 @@ the description:
 ...         'COSMICRAY': 'Pixel is affected by a cosmic ray',
 ...     }
 ...
->>> PixelBitMask.keys()
+>>> RetiredBitMask.keys()
 ['NODATA', 'COSMICRAY']
->>> PixelBitMask.all_keys()
+>>> RetiredBitMask.all_keys()
 ['NODATA', 'SATURATED', 'COSMICRAY']
->>> PixelBitMask.bit('COSMICRAY')
+>>> RetiredBitMask.bit('COSMICRAY')
 2
 
 ```
 
 A retired bit still occupies its position, so `COSMICRAY` remains bit 2. It is
-left out of `keys()`, and naming it in any operation raises `BitMaskError`. It
-is still recorded in a header, so files written before the retirement still
-validate. The description is kept because those files may have the bit set.
+left out of `keys()` and so of `flagged()` with no `flag`, and it can't be set:
+`turn_on`, `toggle` and assigning `True` raise `BitMaskError`. It can still be
+named to test or clear it, since older files may have it set. It is still
+recorded in a header, so files written before the retirement still validate.
 
 ### FITS headers
 
@@ -189,7 +280,7 @@ PIXBIT00= 'NODATA  '           / Pixel has no data
 PIXBIT01= 'SATURATED'          / Pixel is saturated
 PIXBIT02= 'COSMICRAY'          / Pixel is affected by a cosmic ray
 PIXBITH = '63aad72ed2471d4d'   / Fingerprint of the bit definitions
->>> hdu = fits.ImageHDU(data=mask.mask, header=hdr, name='MASK')
+>>> hdu = fits.ImageHDU(data=mask.array, header=hdr, name='MASK')
 
 ```
 
@@ -208,7 +299,7 @@ values:
 
 ```python
 >>> PixelBitMask.validate_header(hdu.header)
->>> restored = PixelMask(hdu.data)
+>>> restored = PixelBitMask(hdu.data)
 
 ```
 
@@ -231,13 +322,16 @@ headers written with unpadded bit numbers (`PIXBIT0`) are still understood.
 number to name, and `to_dict()` gives the keyword-to-name mapping that
 `to_header` writes.
 
+FITS stores every integer type. Unsigned types wider than 8 bits are written
+with the standard `BZERO` offset, which `astropy` reads back unchanged, but
+software that ignores the convention reads as floating-point values.
+
 ### Exceptions and warnings
 
-- `BitMaskError`: an invalid flag or header. It is the base class of every
-  exception the package raises.
+- `BitMaskError`: an invalid flag, value or header. It is the base class of
+  every exception the package raises.
 - `BitMaskCodingError`: a mask class declared incorrectly, such as one with
-  more than 64 bits or an invalid `prefix`, or a `BitMaskArray` subclass that
-  doesn't set `bitmask`.
+  more than 64 bits, an invalid bit name or an invalid `prefix`.
 - `BitMaskWarning`: stored definitions that may not mean what the class says.
   To treat it as an error, use
   `warnings.simplefilter('error', bitmask.BitMaskWarning)`.

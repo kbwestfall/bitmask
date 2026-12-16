@@ -12,8 +12,8 @@ other path is relative to the top of the repository, where commands are run.
 
 | Phase | Status |
 |---|---|
-| 0. Astropy's conventions and dependency floors | Done; items 2–6 awaiting commit |
-| 1. Correctness, robustness, the mask instance and selectors | Not started |
+| 0. Astropy's conventions and dependency floors | Done; committed through `070fdc1` |
+| 1. Correctness, robustness, the mask instance and selectors | Done locally; awaiting commit and the Q-Z2 review |
 | 2. Definitions and output | Not started |
 | 3. Replacing astropy's functions | Not started |
 | 4. Documentation | Not started |
@@ -27,13 +27,13 @@ Started 2026-12-15, from commit `0f4c7cb`.
 | Item (plan §3) | Status |
 |---|---|
 | 1. Formatting and linting | Done; committed as `376e818` |
-| 2. One module | Done; awaiting commit |
-| 3. Dependencies | Done; awaiting commit |
-| 4. Tests | Done; awaiting commit |
-| 5. Licensing | Done; awaiting commit |
-| 6. `AGENTS.md` | Done; awaiting commit |
+| 2. One module | Done; committed as `809c549` |
+| 3. Dependencies | Done; committed as `809c549` |
+| 4. Tests | Done; committed as `809c549` |
+| 5. Licensing | Done; committed as `809c549` |
+| 6. `AGENTS.md` | Done; committed as `809c549` |
 | 7. Keeping things running | Ongoing |
-| 8. Continuous integration (added; D12) | Done locally; awaiting commit and first CI run |
+| 8. Continuous integration (added; D12) | Done; committed as `ee70901` and `070fdc1`; CI passes on GitHub |
 
 ### Item 1: formatting and linting
 
@@ -373,6 +373,162 @@ be checked on GitHub.
 7. The user pushes, and the first GitHub run is checked. This is the one step that can't be
    verified locally.
 
+## Phase 1: correctness, robustness, the mask instance and selectors
+
+Started 2026-12-15, from commit `070fdc1`. It covers plan §4 items 1–8, Design A in §5, and
+the class's side of §8 items 1–6.
+
+| Item (plan §4) | Status |
+|---|---|
+| 1. One pass for every operation (W1) | Done; D19 |
+| 2. Array-like input (W2) | Done |
+| 3. Lock the definitions (W3, Q-Z5) | Done |
+| 4. Check names when a class is declared (W4) | Done; D22, D23 |
+| 5. Unsigned by default (W5) | Done; D4 closed |
+| 6. Array API readiness (Q-S) | Done, except D19 |
+| 7. One class (W6, Design A, §8 items 1–6) | Done; D20, D21, D24–D28 |
+| 8. `BitSelector` (W7, Q-W, Q-Z1) | Done; D18, D29 |
+| Q-Z2 review (§14) | Awaiting the user |
+
+**What was done.** `src/bitmask/bitmask.py` was rewritten, and `tests/test_bitmask.py` with
+it.
+- **One class.** `BitMaskArray` is gone. A `BitMask` instance holds its integers as `.array`
+  (`BitMask(raw)` or `BitMask(shape=..., signed=...)`), and the class keeps every operation
+  on raw values. Each operation exists in two forms, with the same name (D18):
+  `ImageBitMask.flagged(raw, flag=...)` on the class, and `mask.flagged(flag=...)` on an
+  instance. The writing methods on an instance (`turn_on`, `turn_off`, `toggle`,
+  `consolidate`) work in place and take `select=`, a boolean array or index saying where.
+- **Bits as attributes** (§5, options 1 and 2). `__init_subclass__` adds a descriptor per
+  bit, with the description as its docstring. On the class it gives a `BitSelector`; on an
+  instance, a lazy `BitPlane`. `mask.SATURATED[region]` tests only the region,
+  `mask.SATURATED[region] = True` sets the bit there, and `mask.SATURATED = selection` sets
+  it everywhere `selection` is True and clears it elsewhere.
+- **`BitSelector`**, with `any_of`, `without`, `none_of`, `select(...)`, `to_dict()`,
+  `from_value(...)`, `|` between selectors, the `repr`, `int()`, equality, hashing and
+  pickling described in item 8. `exclude=` and `and_not=` are gone.
+- **The boolean view** (§8 items 1–6): `__array__`, `__array_ufunc__`, the operators
+  through `NDArrayOperatorsMixin`, `__getitem__`, `__setitem__`, `shape`, `ndim`, `size`,
+  `dtype` (`bool`), `any`, `all`, `sum`, `copy`, `__len__`, `__iter__`, `identical` and
+  `__repr__`. There is no `astype`.
+- **The one-pass `flagged`** (item 1), and `np.asarray` for array-like input (item 2).
+- **The lock** (item 3): `bits` is a `MappingProxyType` of a copy, and `BitMaskMeta` refuses
+  reassigning or deleting `bits`, `prefix` and every bit attribute, inherited ones included.
+- **Name checks** (item 4): an identifier, at most 68 characters, and not a public attribute
+  of `BitMask`.
+- **Unsigned by default** (item 5): `minimum_dtype(signed=False)` and `signed=` replace
+  `asuint`. The signed rule is now the same for every width: a signed type holds one bit
+  fewer than its width, except that 64 bits use `int64`, as before. The `noqa` of D4 is
+  gone with the rewrite.
+- `README.md`'s Usage section was rewritten for the new interface; `CHANGELOG.md` and
+  `AGENTS.md` (the merge) were updated.
+- The `bitmask_vs_nddata/` scripts were moved to the new interface: `ImageMask` and
+  `BitMaskArray` are replaced by `ImageBitMask` instances, `exclude` by `without`, and
+  `and_not` by `none_of`. `edge_cases.py` no longer changes `ImageBitMask.bits`, which the
+  lock now refuses; its "Redefining a flag" row shows that refusal.
+
+**Timing** (`uv run python claude/bitmask_vs_nddata/timing.py`; Python 3.13.18, numpy 2.5.5,
+astropy 8.0.3, x86_64 Darwin). The target was within 1.5× of astropy.
+
+| Task | Before (ratio) | `bitmask` (ms) | astropy (ms) | Ratio |
+|---|---:|---:|---:|---:|
+| Any flag set | 14.8 | 4.7 | 4.3 | 1.1 |
+| One flag (`SATURATED`) | 1.8 | 4.7 | 4.4 | 1.1 |
+| One flag, by attribute | 1.7 | 4.6 | 4.6 | 1.0 |
+| Two flags | 4.1 | 4.8 | 4.6 | 1.0 |
+| Any flag except `USER` | 13.0 | 4.6 | 4.8 | 1.0 |
+| Set `USER` everywhere | 2.0 | 4.0 | 4.0 | 1.0 |
+
+The first version of the one-pass `flagged`, `(array & any_of) != 0`, was about 1.8× slower
+than astropy, because it allocates an integer array before the comparison. Astropy's way,
+`np.bitwise_and(array, any_of, out=boolean, casting="unsafe")`, writes the result into a
+boolean array directly, and brought every row to 1.0–1.1× (D19).
+
+**Deviations.**
+- **D18. Each class form lives on `BitMaskMeta`.** The plan doesn't say how one name can be
+  both a class method taking raw values and an instance method. The instance forms are
+  defined on `BitMask` with astropy's `sharedmethod`, which, when called on the class,
+  calls the metaclass method of the same name. So the class forms are defined on
+  `BitMaskMeta`. Each docstring documents its own form fully and points to the other.
+- **D19. `flagged` uses numpy's `out=` and `casting="unsafe"`** (item 1 against item 6).
+  Neither is in the Array API standard. It is the only way found to reach the timing target,
+  and it is astropy's own method. The plain expression is kept for Python and numpy scalars.
+  A port to the Array API would replace it with the plain expression, at the cost measured
+  above.
+- **D20. Retired bits** (§6.3 is Phase 2, but the selectors needed a rule now). A retired bit
+  can be named, tested and cleared (`turn_off`), but not set: `turn_on`, `toggle`,
+  `consolidate`'s target and a plane assignment that sets it all raise `BitMaskError`. With
+  no `flag`, a selection still means `keys()`, which leaves retired bits out, as before. Any
+  change to that waits for Phase 2.
+- **D21. Deferred to Phase 2.**
+  - The undeclared-bit check on `__setitem__` (§8 item 5, Q-Y): it uses the same
+    `BitMaskWarning` as the check at creation, which is Phase 2 (§6.4). Both are added
+    together.
+  - `invert=` (item 8 says it "stays", and §8 item 3 has `~mask` return
+    `flagged(invert=True)`): `flagged` never had it. `~mask` gives the same result now,
+    through the boolean view. `invert=` is added in Phase 2, if it is still wanted.
+  - `parse` (item 8's last point): it doesn't exist until Phase 2, so it isn't yet reserved.
+    The reserved names are computed from `BitMask`'s public attributes, so it will be once
+    it's added.
+- **D22. More declaration checks** than item 4 lists: Python keywords are refused (they
+  can't be attribute names); a bit whose name is also defined in the class body is refused
+  (the descriptor would replace it); descriptions must be strings; and `bits` must be a
+  mapping.
+- **D23. A FITS comment fix.** With a 68-character name, `_fits_comment` asked for a comment
+  of negative length, and astropy warned that the card was truncated. It now gives no
+  comment when there is no room.
+- **D24. Bits dropped by a subclass.** A subclass that declares `bits` without some of its
+  base's bits inherits their descriptors; using one raises `AttributeError`.
+- **D25. More is public.** `BitMaskMeta`, `BitSelector` and `BitPlane` are exported, and
+  `BitSelector(cls, any_of=..., none_of=...)` is a public constructor (the plan only builds
+  selectors from the class).
+- **D26. The class-form `consolidate` doesn't change its input** and returns the new values,
+  like the other class forms. Its third argument is `flag`, not `flag_set`.
+- **D27. Other interface details the plan leaves open:**
+  - the class forms accept an instance of the same class in place of raw values;
+  - `mask.array = None` is allowed, giving a mask with no array, as `BitMask()` does;
+  - the writing methods called with no `flag` raise `BitMaskError` ("Name the bits to
+    change"), where `flagged` reads no `flag` as every bit;
+  - `unpack` with a selector refuses a "none of" part;
+  - `from_value` reads a negative numpy signed integer as its bits (as
+    `ImageBitMask.flagged` does), and refuses a negative Python `int`;
+  - in-place `mask |= other` between masks of the same class works in the same array, and
+    refuses a wider integer type than the mask's ("could lose bits"). Every other in-place
+    operator on a mask (`&=`, `^=`, `|=` with a boolean array) raises `BitMaskError`, since
+    its result is boolean.
+- **D28. `timing.py`'s "by attribute" row** times `np.asarray(mask.SATURATED)`, since the
+  attribute now returns a lazy plane and computes nothing by itself.
+- **D29. `bitmask_vs_nddata.md`'s doctests now fail**, on its `BitMaskArray` import. The
+  document is kept as a record, as the plan says, and is rewritten in Phase 4.
+
+### Verification at the end of Phase 1
+
+- `uv run ruff check`: all checks pass. `uv run ruff format --check`: 8 files already
+  formatted.
+- `uv run pytest`: 357 passed, including the README doctests.
+- `uv run tox`: all five environments pass. `py312-test-oldestdeps` ran with numpy 2.0.0 and
+  astropy 6.1.0.
+- All five `bitmask_vs_nddata/` scripts run, and `selection.py` agrees with astropy on all 8
+  tasks.
+- `timing.py`: within 1.1× of astropy on every row (above).
+
+### Q-Z2, to revisit with the user
+
+As implemented, following §8 items 2–3:
+
+| Expression | Result |
+|---|---|
+| `a \| b`, same class | A mask of that class; bits combined; the wider integer type of the two |
+| `a \| b`, different classes | `BitMaskError` ("different definitions") |
+| `a & b`, `a ^ b` | Boolean, on the boolean views |
+| `~a` | Boolean, `a.flagged()` inverted |
+| `a \| boolean_array` (and `&`, `^`) | Boolean |
+| `a \|= b`, same class | In place, in `a.array`; refused if `b`'s type is wider |
+| `a &= b`, `a ^= b`, `a \|= boolean_array` | `BitMaskError` |
+| `np.logical_or(a, b)` and other ufuncs | Boolean |
+| `a == b` | Boolean, element by element; `a.identical(b)` compares the bits |
+
+The user's decision is recorded here once made.
+
 ## Deviations from the plan
 
 | # | Phase | Item | Deviation | Status |
@@ -380,7 +536,7 @@ be checked on GitHub.
 | D1 | 0 | 1 | `ruff format` excludes Markdown (`*.md`) | Done |
 | D2 | 0 | 1 | `astropy` is first-party for import sorting | Done |
 | D3 | 0 | 1 | `INP001` excluded for `tests/*` and `claude/bitmask_vs_nddata/*` | Done |
-| D4 | 0 | 1 | `# noqa: PLR0911` on `minimum_dtype`, until Phase 1 | Temporary |
+| D4 | 0 | 1 | `# noqa: PLR0911` on `minimum_dtype`, until Phase 1 | Done; removed in Phase 1 |
 | D5 | 0 | 1 | Lint fixes share the reformat's change | Done |
 | D6 | 0 | 1 | Pre-commit uses ruff `v0.17.7`; `pre-commit` isn't a dependency | Done |
 | D7 | 0 | 2 | Module path in two tracebacks in `bitmask_vs_nddata.md` updated | Done |
@@ -394,3 +550,15 @@ be checked on GitHub.
 | D15 | 0 | 8 | `tox` and `tox-uv` floors at the installed versions, not astropy's | Done |
 | D16 | 0 | 8 | `envlist` names the oldest-dependencies run on 3.12 only | Done |
 | D17 | 0 | 8 | Oldest run uses `lowest-direct`, not astropy's `lowest` | Done |
+| D18 | 1 | 7 | Class forms on `BitMaskMeta`, through `sharedmethod` | Done |
+| D19 | 1 | 1, 6 | `flagged` uses numpy's `out=` and `casting="unsafe"` | Done |
+| D20 | 1 | 8 | Retired bits can be tested and cleared, not set | Revisit in Phase 2 |
+| D21 | 1 | 7, 8 | Undeclared-bit check on assignment, `invert=` and `parse` deferred | Phase 2 |
+| D22 | 1 | 4 | Extra declaration checks (keywords, class-body names, descriptions) | Done |
+| D23 | 1 | 4 | `_fits_comment` gives no comment when there is no room | Done |
+| D24 | 1 | 7 | Bits dropped by a subclass raise `AttributeError` | Done |
+| D25 | 1 | 7, 8 | `BitMaskMeta`, `BitSelector` and `BitPlane` exported | Done |
+| D26 | 1 | 7 | Class-form `consolidate` returns new values; `flag_set` renamed `flag` | Done |
+| D27 | 1 | 7, 8 | Interface details the plan leaves open, including in-place `\|=` | Done |
+| D28 | 1 | 1 | `timing.py` times the attribute row with `np.asarray` | Done |
+| D29 | 1 | 7 | `bitmask_vs_nddata.md` doctests fail until Phase 4 | Phase 4 |

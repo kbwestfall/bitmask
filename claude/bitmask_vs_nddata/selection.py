@@ -45,17 +45,20 @@ def selection_tasks():
         ),
         (
             "Same, by DQ value (8 + 16 = 24)",
-            "ImageBitMask.flagged(m, flag=ImageBitMask.flagged_bits(24))",
+            "ImageBitMask.flagged(m, flag=ImageBitMask.from_value(24))",
             "bitfield_to_boolean_mask(m, ignore_flags='~24')",
         ),
         (
             "Any flag except `USER`",
-            "ImageBitMask.flagged(m, exclude='USER')",
+            "ImageBitMask.flagged(m, flag=ImageBitMask.any_of().without('USER'))",
             "bitfield_to_boolean_mask(m, ignore_flags='USER', flag_name_map=ImageDQ)",
         ),
         (
             "`SATURATED` but not `COSMICRAY`",
-            "ImageBitMask.flagged(m, flag='SATURATED', and_not='COSMICRAY')",
+            (
+                "ImageBitMask.flagged(m, flag=ImageBitMask.any_of('SATURATED')"
+                ".none_of('COSMICRAY'))"
+            ),
             (
                 "bitfield_to_boolean_mask(m, ignore_flags='~SATURATED', flag_name_map=ImageDQ) "
                 "& ~bitfield_to_boolean_mask(m, ignore_flags='~COSMICRAY', flag_name_map=ImageDQ)"

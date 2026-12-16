@@ -187,17 +187,12 @@ def main():
         "bitfield_to_boolean_mask": bitfield_to_boolean_mask,
         "interpret_bit_flags": interpret_bit_flags,
     }
-    # The redefinition case changes ImageBitMask.bits, so keep a copy to put
-    # back afterwards.
-    original_bits = dict(ImageBitMask.bits)
     print("| Case | `bitmask` | `astropy.nddata.bitmask` |")
     print("|---|---|---|")
     for case, ours, theirs in edge_cases():
         print(
             f"| {case} | {_outcome(ours, namespace)} | {_outcome(theirs, namespace)} |"
         )
-    ImageBitMask.bits.clear()
-    ImageBitMask.bits.update(original_bits)
 
 
 if __name__ == "__main__":

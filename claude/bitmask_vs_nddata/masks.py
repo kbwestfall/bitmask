@@ -9,7 +9,7 @@ The other scripts in this directory import from this module.  See
 import numpy as np
 
 from astropy.nddata.bitmask import BitFlagNameMap
-from bitmask import BitMask, BitMaskArray
+from bitmask import BitMask
 
 
 class ImageBitMask(BitMask):
@@ -27,14 +27,6 @@ class ImageBitMask(BitMask):
         "NOTFINITE": "Pixel value is not finite",
         "USER": "Pixel masked by user",
     }
-
-
-class ImageMask(BitMaskArray):
-    """
-    An integer mask array whose bits are defined by :class:`ImageBitMask`.
-    """
-
-    bitmask = ImageBitMask
 
 
 class ImageDQ(BitFlagNameMap):
@@ -69,7 +61,7 @@ def example_mask():
     :class:`numpy.ndarray`
         A ``uint8`` array of shape (4, 4).
     """
-    mask = ImageMask((4, 4), asuint=True)
+    mask = ImageBitMask(shape=(4, 4))
     single = {
         (1, 0): "NODATA",
         (1, 1): "BPM",
@@ -80,11 +72,11 @@ def example_mask():
         (3, 0): "USER",
     }
     for index, flag in single.items():
-        mask.mask[index] = ImageBitMask.turn_on(mask.mask[index], flag)
-    mask.mask[3, 1] = ImageBitMask.turn_on(mask.mask[3, 1], ["SATURATED", "COSMICRAY"])
-    mask.mask[3, 2] = ImageBitMask.turn_on(mask.mask[3, 2], ["BPM", "USER"])
-    mask.mask[3, 3] = ImageBitMask.turn_on(mask.mask[3, 3], ImageBitMask.keys())
-    return np.array(mask.mask)
+        mask.turn_on(flag, select=index)
+    mask.turn_on(["SATURATED", "COSMICRAY"], select=(3, 1))
+    mask.turn_on(["BPM", "USER"], select=(3, 2))
+    mask.turn_on(ImageBitMask.keys(), select=(3, 3))
+    return np.array(mask.array)
 
 
 def main():

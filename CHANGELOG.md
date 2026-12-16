@@ -37,3 +37,27 @@ All notable changes to `bitmask` are recorded here. Versions are git tags; see
 - Added `fingerprint()`, a hash of the bit names and descriptions, which
   `to_header` writes as `{prefix}H`. `validate_header` issues the new
   `BitMaskWarning` if the names match but the fingerprint doesn't.
+- `BitMaskArray` is merged into `BitMask`: an instance, `ImageBitMask(array)`,
+  `ImageBitMask(shape=...)` or `ImageBitMask()`, holds the integer values as
+  `.array`. `flagged`, `flagged_bits`, `turn_on`, `turn_off`, `toggle`,
+  `consolidate` and `unpack` work on raw values when called on the class and
+  on `.array` when called on an instance, where the changing ones work in
+  place and return `None`.
+- To `numpy`, a mask instance is the boolean array of flagged elements, for
+  indexing, `np.ma`, ufuncs and operators. `|` between two masks of the same
+  class combines their bits, and `|=` does so in place. Asking for an integer
+  type gives the bit values.
+- Added `BitSelector`: `ImageBitMask.SATURATED` is a selector, not an integer,
+  and `any_of`, `without`, `none_of`, `select`, `from_value` and `|` build
+  them. `flag=` takes a name, a list or a selector; the `exclude` and
+  `and_not` keywords are gone.
+- Reading a bit attribute on an instance gives a lazy `BitPlane`, which can
+  be indexed and assigned to; assigning to the attribute sets the bit.
+- `flagged` goes over the values once, whatever the number of bits, and
+  accepts any array-like input.
+- `bits`, `prefix` and the bit attributes can't be changed once a class is
+  declared, and bit names are checked when it is.
+- `minimum_dtype` returns an unsigned type unless `signed=True`, which
+  replaces `asuint`; signed types now include `int8`. New masks are unsigned.
+- A retired bit can be named to test or clear it, but not set.
+- Fixed: a 68-character bit name no longer makes `to_header` warn.
