@@ -73,11 +73,10 @@ Bit(...)]`; one that declares no `bits` keeps its base's.
 Each bit becomes an attribute of the class, so a bit name must be a Python
 identifier of at most 68 characters that doesn't begin with an underscore,
 and can't be the name of a `BitMask` attribute or method (`flagged`, `shape`,
-`array`, …). `prefix` is used for the
-FITS header keywords (see below). It must be 1 to 6 characters, each an
-upper-case letter, digit, hyphen or underscore, so that the keywords fit the
-FITS limit of 8 characters. An invalid name or prefix raises
-`BitMaskCodingError` when the class is defined.
+`array`, …). `prefix` is used for the FITS header keywords (see below). It
+must be 1 to 6 characters, each an upper-case letter, digit, hyphen or
+underscore, so that the keywords fit the FITS limit of 8 characters. An
+invalid name or prefix raises `BitMaskCodingError` when the class is defined.
 
 The definition is fixed once the class exists: `bits` is read-only, and
 `bits`, `prefix` and the bit attributes can't be reassigned. Declare a
@@ -303,6 +302,25 @@ array([[4, 0, 0],
 - There's no `astype`: choose `mask.flagged().astype(...)` or
   `mask.array.astype(...)`.
 
+### Methods of your own
+
+A mask class is an ordinary class, so the selections a pipeline uses can be
+named as methods alongside the bits, and work on any instance:
+
+```python
+>>> class PhotometryBitMask(PixelBitMask):
+...     def bad_for_photometry(self):
+...         B = type(self)
+...         return self.flagged(flag=B.NODATA | B.SATURATED)
+...
+>>> PhotometryBitMask(np.array([0, 2, 4], dtype=np.uint8)).bad_for_photometry()
+array([False,  True, False])
+
+```
+
+On an instance, `self.NODATA` is the `BitPlane` of the bit, not a selector,
+so the selectors come from the class, `type(self)`.
+
 ### Retiring a bit
 
 A bit that is no longer used must keep its position. Retire it with
@@ -424,6 +442,38 @@ FITS stores every integer type. Unsigned types wider than 8 bits are written
 with the standard `BZERO` offset, which `astropy` reads back unchanged, but
 software that ignores the convention reads as floating-point values.
 
+### Masks in `NDData`
+
+`astropy.nddata` doesn't know about `BitMask` yet, but a mask instance already
+works as the `mask` of an `NDData`, which keeps it as it is, including when
+the data are sliced:
+
+```python
+>>> from astropy.nddata import CCDData, NDDataRef
+>>> nd = NDDataRef(data, mask=mask)
+>>> nd[1:].mask
+PixelBitMask(shape=(1, 3), dtype=uint8; 1 of 3 flagged; SATURATED: 1)
+
+```
+
+Arithmetic keeps the bits only when the masks are combined with
+`np.bitwise_or`; the default, `np.logical_or`, gives a boolean array, True
+wherever any bit is set. `CCDData` turns any mask into a boolean array when
+it's set:
+
+```python
+>>> nd.add(NDDataRef(data, mask=other), handle_mask=np.bitwise_or).mask.array
+array([[5, 0, 0],
+       [0, 0, 6]], dtype=uint8)
+>>> nd.add(NDDataRef(data, mask=other)).mask
+array([[ True, False, False],
+       [False, False,  True]])
+>>> CCDData(data, unit='adu', mask=mask).mask
+array([[ True, False, False],
+       [False, False,  True]])
+
+```
+
 ### Exceptions and warnings
 
 - `BitMaskError`: an invalid flag, value or header. It is the base class of
@@ -435,6 +485,78 @@ software that ignores the convention reads as floating-point values.
   or values with bits the class doesn't declare.
   To treat it as an error, use
   `warnings.simplefilter('error', bitmask.BitMaskWarning)`.
+
+## Interface choices
+
+These choices are deliberate, and each prevents a mistake that is easy to make
+with raw integer masks.
+
+**Bits are named, never compared by value.** A value equals a bit's value only
+when no other bit is set, so testing for equality misses every element with a
+second flag. That is why a selector isn't an integer, and why
+`value == B.SATURATED` raises:
+
+```python
+>>> value = np.array([2, 3], dtype=np.uint8)
+>>> value == int(B.SATURATED)
+array([ True, False])
+>>> B.flagged(value, flag=B.SATURATED)
+array([ True,  True])
+>>> value == B.SATURATED
+Traceback (most recent call last):
+    ...
+TypeError: A BitSelector cannot be used in a comparison with mask values, since comparing or combining raw values with bits by value is error-prone.  Test the values with flagged(values, flag=selector), or use int(selector) if the combined value is really needed.
+
+```
+
+**Not testing a bit is different from rejecting the elements that have it.**
+`without` removes a bit from those tested, so an element with that bit and
+another is still selected for the other. `none_of` rejects every element that
+has the bit, whatever else is set. (These replace the `exclude` and `and_not`
+keywords of the classes `bitmask` was adapted from, whose names didn't say
+which was which.)
+
+```python
+>>> both = PixelBitMask(np.array([2, 4, 6], dtype=np.uint8))
+>>> both.flagged(flag=B.any_of().without(B.COSMICRAY))
+array([ True, False,  True])
+>>> both.flagged(flag=B.any_of().none_of(B.COSMICRAY))
+array([ True, False, False])
+
+```
+
+**`invert=True` is not `~mask`.** `flagged(flag, invert=True)` is True where
+none of the selected bits is set, the opposite of `flagged(flag)`. `~mask` is a
+bit operation: a new mask with each declared bit flipped, so
+`(~mask).flagged(flag)` is True where *any* of the selected bits is clear:
+
+```python
+>>> pair = B.SATURATED | B.COSMICRAY
+>>> both.flagged(flag=pair, invert=True)
+array([False, False, False])
+>>> (~both).flagged(flag=pair)
+array([ True,  True, False])
+
+```
+
+**`~` flips only the declared bits that can be set.** Flipping a retired bit
+would set it, which a retired bit never is, and flipping an undeclared bit
+would set bits the class says nothing about. So `~` leaves retired and
+undeclared bits as they are, and `~~mask` is always `mask`.
+
+**Undeclared bits are reported once, then ignored.** A mask warns when it's
+given values with undeclared bits (see [Undeclared bits](#undeclared-bits)),
+and after that its methods test only declared bits. Asked for a boolean array,
+though, a mask is True wherever *any* bit is set, since a value with an
+unknown bit is not one to trust. That is what `np.ma.array` and `CCDData` see:
+
+```python
+>>> stray.flagged()
+array([ True, False, False])
+>>> np.asarray(stray, dtype=bool)
+array([ True,  True, False])
+
+```
 
 ## Migrating from `astropy.nddata.bitmask`
 

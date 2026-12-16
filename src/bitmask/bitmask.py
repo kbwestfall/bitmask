@@ -56,9 +56,9 @@ A subclass extends a mask with ``bits = [*Base.bits.values(), Bit(...)]``.
 
 A bit name must be a Python identifier of at most 68 characters that does
 not begin with an underscore, and must not be the name of an attribute of
-:class:`BitMask`, since each bit becomes an attribute of the class.  The definition is fixed when the class is
-declared: ``bits``, ``prefix`` and the bit attributes cannot be reassigned
-afterward (see :class:`BitMaskMeta`).
+:class:`BitMask`, since each bit becomes an attribute of the class.  The
+definition is fixed when the class is declared: ``bits``, ``prefix`` and the
+bit attributes cannot be reassigned afterward (see :class:`BitMaskMeta`).
 
 Selecting bits
 --------------
@@ -138,6 +138,15 @@ added, and the ``prefix`` is at most 6 characters, so that every keyword fits
 the standard 8.  The fingerprint is a hash of the bit names and descriptions
 (see :func:`BitMask.fingerprint`), which lets :func:`BitMask.validate_header`
 notice a description that changed while its name stayed the same.
+
+Bit flag name maps
+------------------
+
+:func:`BitMask.from_flag_name_map` makes a mask class from a
+:class:`BitFlagNameMap`, the name map of :mod:`astropy.nddata.bitmask`, and
+:func:`BitMask.to_flag_name_map` makes a map from a mask class.  The
+deprecated functions of :mod:`astropy.nddata.bitmask` are at the end of this
+module; ``README.md`` pairs each with its replacement.
 """
 
 import hashlib
@@ -250,7 +259,8 @@ class Bit:
             )
         if not 0 <= position <= 63:
             raise BitMaskCodingError(
-                f"The position of {name!r} must be from 0 to 63, since a mask must fit in "
+                f"The position of {name!r} must be from 0 to 63, since a mask must fit "
+                "in "
                 f"a 64-bit integer; got {position}."
             )
         if not isinstance(description, str):
@@ -345,8 +355,10 @@ def _prefix_problem(prefix):
     """
     if not isinstance(prefix, str) or re.fullmatch(r"[A-Z0-9_-]{1,6}", prefix) is None:
         return (
-            f"The header keyword prefix {prefix!r} is invalid: it must be 1 to 6 characters, "
-            "each an upper-case letter, digit, hyphen or underscore, so that the prefix plus "
+            f"The header keyword prefix {prefix!r} is invalid: it must be 1 to 6 "
+            "characters, "
+            "each an upper-case letter, digit, hyphen or underscore, so that the "
+            "prefix plus "
             "a two-digit bit number is a valid 8-character FITS keyword."
         )
     return None
@@ -382,10 +394,14 @@ def _name_problem(name, reserved):
     if name.startswith("_"):
         return f"the bit name {name!r} begins with an underscore"
     if len(name) > 68:
-        return f"the bit name {name!r} is {len(name)} characters long; at most 68 are allowed"
+        return (
+            f"the bit name {name!r} is {len(name)} characters long; at most 68 are "
+            "allowed"
+        )
     if name in reserved:
         return (
-            f"the bit name {name!r} is the name of a BitMask attribute, which the bit would "
+            f"the bit name {name!r} is the name of a BitMask attribute, which the bit "
+            "would "
             "replace"
         )
     return None
@@ -449,9 +465,11 @@ def _selector_operand_error(operation):
         The error to raise.
     """
     return TypeError(
-        f"A BitSelector cannot be used in {operation} with mask values, since comparing or "
+        f"A BitSelector cannot be used in {operation} with mask values, since "
+        "comparing or "
         "combining raw values with bits by value is error-prone.  Test the values with "
-        "flagged(values, flag=selector), or use int(selector) if the combined value is really "
+        "flagged(values, flag=selector), or use int(selector) if the combined value is "
+        "really "
         "needed."
     )
 
@@ -629,7 +647,8 @@ class BitSelector:
     def __int__(self):
         if len(self._none_of) > 0:
             raise TypeError(
-                f"{self!r} has a 'none of' part, so it has no single value.  Use to_dict() "
+                f"{self!r} has a 'none of' part, so it has no single value.  Use "
+                "to_dict() "
                 "for its parts."
             )
         return self._value(self._any_of)
@@ -644,7 +663,8 @@ class BitSelector:
             )
         if len(self._none_of) > 0 or len(other._none_of) > 0:
             raise TypeError(
-                "Selectors with a 'none of' part cannot be joined with '|': the result could "
+                "Selectors with a 'none of' part cannot be joined with '|': the result "
+                "could "
                 "not be held as one set of bits to test and one set to reject."
             )
         return BitSelector(self._bitmask, any_of=self._any_of | other._any_of)
@@ -962,6 +982,72 @@ def _describe_operand(obj):
     return f"an object of type {type(obj).__name__}"
 
 
+def _is_flag_iterable(item):
+    """
+    Tell whether a ``flag`` item is an iterable to expand into its items.
+
+    Lists, tuples, sets and other iterables of names or selectors are
+    expanded.  An array is expanded only if it holds strings or objects: an
+    array of numbers or booleans, a :class:`BitPlane` or a mask says nothing
+    about which bits are meant, however it is iterated.
+
+    Parameters
+    ----------
+    item : object
+        An item of a ``flag`` argument that is not a name or a selector.
+
+    Returns
+    -------
+    bool
+        True if the item is to be expanded.
+    """
+    if isinstance(item, (BitPlane, BitMask, np.generic)):
+        return False
+    if isinstance(item, np.ndarray):
+        return item.dtype.kind in "UO"
+    try:
+        iter(item)
+    except TypeError:
+        return False
+    return True
+
+
+def _flag_type_error(bitmask, item):
+    """
+    Explain why an item cannot be used in a ``flag`` argument.
+
+    Parameters
+    ----------
+    bitmask : type
+        The :class:`BitMask` subclass the bits were meant for.
+    item : object
+        The item, which is not a name, a selector or an iterable of them.
+
+    Returns
+    -------
+    str
+        The error message.
+    """
+    message = (
+        "A flag must be a bit name, a BitSelector or a list of them, not "
+        f"{_describe_operand(item)}."
+    )
+    is_boolean = isinstance(item, (bool, BitPlane)) or (
+        isinstance(item, (np.ndarray, np.generic)) and item.dtype == bool
+    )
+    if is_boolean:
+        message += (
+            "  On a mask instance, a bit attribute is a BitPlane of booleans, not a "
+            f"selector; take selectors from the class, such as {bitmask.__name__}."
+            f"{bitmask.keys()[0] if len(bitmask.keys()) > 0 else 'NAME'}."
+        )
+    elif isinstance(item, (int, np.integer)) and not isinstance(item, bool):
+        message += (
+            f"  Use {bitmask.__name__}.from_value() for the bits of an integer value."
+        )
+    return message
+
+
 def _mask_operands(ufunc, inputs):
     """
     Check that the operands of a ufunc are masks of one class.
@@ -988,8 +1074,10 @@ def _mask_operands(ufunc, inputs):
     for x in inputs:
         if not isinstance(x, BitMask):
             raise BitMaskError(
-                f"{ufunc.__name__} with a {cls.__name__} takes only {cls.__name__} masks, "
-                f"not {_describe_operand(x)}.  Use mask.flagged() for the flagged elements "
+                f"{ufunc.__name__} with a {cls.__name__} takes only {cls.__name__} "
+                "masks, "
+                f"not {_describe_operand(x)}.  Use mask.flagged() for the flagged "
+                "elements "
                 f"as booleans, or wrap integer values as {cls.__name__}(values)."
             )
         if type(x) is not cls:
@@ -1086,7 +1174,8 @@ def _bit_operation(ufunc, method, inputs, kwargs):
         return cls._wrap(result) if isinstance(result, np.ndarray) else result
     if len(out) != 1 or type(out[0]) is not cls:
         raise BitMaskError(
-            f"The result of {ufunc.__name__} on {cls.__name__} masks can only be written "
+            f"The result of {ufunc.__name__} on {cls.__name__} masks can only be "
+            "written "
             f"into a {cls.__name__}."
         )
     target = out[0]._require_array()
@@ -1111,11 +1200,11 @@ class BitMaskMeta(type):
       new subclass instead.
     - **It holds the class forms of the shared methods.**  ``flagged``,
       ``flagged_bits``, ``turn_on``, ``turn_off``, ``toggle``, ``consolidate``,
-      ``unpack`` and ``undeclared`` are each an :class:`astropy.utils.decorators.sharedmethod`
-      of :class:`BitMask`.  Called on the class, they operate on a raw array
-      given as the first argument, and are the methods defined here; called
-      on an instance, they operate on its array, and are defined by
-      :class:`BitMask`.
+      ``unpack`` and ``undeclared`` are each an
+      :class:`astropy.utils.decorators.sharedmethod` of :class:`BitMask`.
+      Called on the class, they operate on a raw array given as the first
+      argument, and are the methods defined here; called on an instance, they
+      operate on its array, and are defined by :class:`BitMask`.
 
     A mask class that needs another metaclass as well has to use one derived
     from both.
@@ -1124,7 +1213,8 @@ class BitMaskMeta(type):
     def __setattr__(cls, name, value):
         if name in ("bits", "prefix") or _is_bit_attribute(cls, name):
             raise AttributeError(
-                f"{cls.__name__}.{name} cannot be reassigned: a bit definition is fixed when "
+                f"{cls.__name__}.{name} cannot be reassigned: a bit definition is "
+                "fixed when "
                 "its class is declared.  Declare a new subclass instead."
             )
         super().__setattr__(name, value)
@@ -1132,7 +1222,8 @@ class BitMaskMeta(type):
     def __delattr__(cls, name):
         if name in ("bits", "prefix") or _is_bit_attribute(cls, name):
             raise AttributeError(
-                f"{cls.__name__}.{name} cannot be deleted: a bit definition is fixed when its "
+                f"{cls.__name__}.{name} cannot be deleted: a bit definition is fixed "
+                "when its "
                 "class is declared."
             )
         super().__delattr__(name)
@@ -1592,7 +1683,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
             raise BitMaskError("Give either array or shape, not both.")
         if array is not None and signed is not None:
             raise BitMaskError(
-                "signed applies only to a new array made with shape; an array keeps its type."
+                "signed applies only to a new array made with shape; an array keeps "
+                "its type."
             )
         self._array = None
         if array is not None:
@@ -1833,7 +1925,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         undeclared = [n for n in range(stray.bit_length()) if stray >> n & 1]
         if len(undeclared) > 0:
             raise BitMaskError(
-                f"{value} has bits set that {cls.__name__} does not declare: {undeclared}."
+                f"{value} has bits set that {cls.__name__} does not declare: "
+                f"{undeclared}."
             )
         return BitSelector(
             cls, any_of=[key for key in cls.all_keys() if _value >> cls.bit(key) & 1]
@@ -1870,7 +1963,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         if not isinstance(spec, str):
             raise BitMaskError(
                 f"A bit specification must be a string of names, not "
-                f"{type(spec).__name__}.  Use {cls.__name__}.from_value() for an integer."
+                f"{type(spec).__name__}.  Use {cls.__name__}.from_value() for an "
+                "integer."
             )
         if "~" in spec:
             raise BitMaskError(
@@ -1889,7 +1983,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
             except ValueError:
                 continue
             raise BitMaskError(
-                f"{spec!r} contains the integer {name}, but parse() accepts only names.  "
+                f"{spec!r} contains the integer {name}, but parse() accepts only "
+                "names.  "
                 f"Use {cls.__name__}.from_value() for an integer."
             )
         return cls.any_of(*names)
@@ -1913,8 +2008,9 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Raises
         ------
         BitMaskError
-            Raised if a name is not a bit of this class, or a selector has a
-            "none of" part.
+            Raised if a name is not a bit of this class, a selector has a
+            "none of" part, or an item is neither a name, a selector nor an
+            iterable of them (for example, a number or a boolean array).
         TypeError
             Raised if a selector belongs to another class.
         """
@@ -1932,12 +2028,15 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
                     )
                 if len(item._none_of) > 0:
                     raise BitMaskError(
-                        f"{item!r} has a 'none of' part, so it cannot be used as a list of "
+                        f"{item!r} has a 'none of' part, so it cannot be used as a "
+                        "list of "
                         "bits."
                     )
                 names.extend(item._ordered(item._any_of))
-            else:
+            elif _is_flag_iterable(item):
                 pending[0:0] = list(item)
+            else:
+                raise BitMaskError(_flag_type_error(cls, item))
         unrecognized = [name for name in names if name not in cls.bits]
         if len(unrecognized) > 0:
             raise BitMaskError(
@@ -1966,7 +2065,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         if isinstance(flag, BitSelector):
             if flag._bitmask is not cls:
                 raise TypeError(
-                    f"{flag!r} selects bits of {flag._bitmask.__name__}, not {cls.__name__}."
+                    f"{flag!r} selects bits of {flag._bitmask.__name__}, not "
+                    f"{cls.__name__}."
                 )
             return flag
         return BitSelector(cls, any_of=flag)
@@ -1999,7 +2099,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         selector = cls._selector(flag)
         if len(selector._none_of) > 0:
             raise BitMaskError(
-                f"{selector!r} has a 'none of' part, which says which elements to test, not "
+                f"{selector!r} has a 'none of' part, which says which elements to "
+                "test, not "
                 "which bits to change."
             )
         if not allow_retired:
@@ -2010,8 +2111,10 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
             ]
             if len(retired) > 0:
                 raise BitMaskError(
-                    f"Retired bits of {cls.__name__} cannot be set: {retired}.  They are kept "
-                    "only so that the remaining bits do not change position, and so that "
+                    f"Retired bits of {cls.__name__} cannot be set: {retired}.  They "
+                    "are kept "
+                    "only so that the remaining bits do not change position, and so "
+                    "that "
                     "masks written before they were retired can still be read."
                 )
         return selector
@@ -2047,7 +2150,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         if isinstance(array, BitMask):
             if type(array) is not cls:
                 raise BitMaskError(
-                    f"A {type(array).__name__} mask cannot be interpreted by {cls.__name__}."
+                    f"A {type(array).__name__} mask cannot be interpreted by "
+                    f"{cls.__name__}."
                 )
             return array._require_array()
         values = array if isinstance(array, np.ndarray) else np.asarray(array)
@@ -2100,7 +2204,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         # silently gives zero, which would make the bit read as never set.
         if position >= np.iinfo(value.dtype).bits:
             raise BitMaskError(
-                f"{flag} is bit {position} of {cls.__name__}, which does not fit in a value of "
+                f"{flag} is bit {position} of {cls.__name__}, which does not fit in a "
+                "value of "
                 f"type {value.dtype}.  Use {cls.__name__}.minimum_dtype() or wider."
             )
         return value.dtype.type(1) << value.dtype.type(position)
@@ -2180,7 +2285,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         positions = [n for n in range(width) if bits >> n & 1]
         count = int(np.count_nonzero(cls.undeclared(values)))
         warnings.warn(
-            f"{count} of {values.size} values have bits set that {cls.__name__} does not "
+            f"{count} of {values.size} values have bits set that {cls.__name__} does "
+            "not "
             f"declare: {positions}.  flagged() and the other methods ignore them; "
             "undeclared() finds them.",
             BitMaskWarning,
@@ -2484,8 +2590,10 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         """
         if self._array is None:
             raise BitMaskError(
-                f"This {type(self).__name__} has no array yet.  Give one to the constructor, "
-                f"{type(self).__name__}(array) or {type(self).__name__}(shape=...), or set "
+                f"This {type(self).__name__} has no array yet.  Give one to the "
+                "constructor, "
+                f"{type(self).__name__}(array) or {type(self).__name__}(shape=...), or "
+                "set "
                 "mask.array."
             )
         return self._array
@@ -2564,7 +2672,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         name = type(self).__name__
         if dtype is None:
             raise BitMaskError(
-                f"This {name} has no conversion to an array without a type.  Use mask.array "
+                f"This {name} has no conversion to an array without a type.  Use "
+                "mask.array "
                 "for the integer values, or mask.flagged() for the flagged elements as "
                 "booleans."
             )
@@ -2595,7 +2704,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
             masks = _mask_operands(ufunc, inputs)
             if any(isinstance(x, (BitMask, BitPlane)) for x in out):
                 raise BitMaskError(
-                    f"The result of {ufunc.__name__} is boolean, which a mask cannot hold."
+                    f"The result of {ufunc.__name__} is boolean, which a mask cannot "
+                    "hold."
                 )
             return getattr(ufunc, method)(
                 *(mask._require_array() for mask in masks), **kwargs
@@ -2603,7 +2713,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         if any(isinstance(x, (BitMask, BitPlane)) for x in out):
             raise BitMaskError(
                 f"Only the bit operators (|, &, ^, ~) write into a mask, not "
-                f"{ufunc.__name__}.  Operate on mask.array to change the values directly."
+                f"{ufunc.__name__}.  Operate on mask.array to change the values "
+                "directly."
             )
         return getattr(ufunc, method)(*_plain_operands(inputs), **kwargs)
 
@@ -2629,7 +2740,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         values = np.asarray(value)
         if values.dtype == bool:
             raise BitMaskError(
-                "A boolean value does not say which bit to set.  Set a bit by name, for "
+                "A boolean value does not say which bit to set.  Set a bit by name, "
+                "for "
                 "example mask.SATURATED[region] = True."
             )
         if values.dtype.kind not in "iu":
@@ -2706,7 +2818,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         summary = "none" if len(counts) == 0 else ", ".join(counts)
         return (
             f"{name}(shape={self._array.shape}, dtype={self._array.dtype}; "
-            f"{np.count_nonzero(self.flagged())} of {self._array.size} flagged; {summary})"
+            f"{np.count_nonzero(self.flagged())} of {self._array.size} flagged; "
+            f"{summary})"
         )
 
     # ------------------------------------------------------------------
@@ -2965,7 +3078,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         found = cls.parse_header(hdr, prefix=_prefix)
         if len(found) == 0:
             raise BitMaskError(
-                f"Header records no bit definitions with the prefix {_prefix}, so its mask "
+                f"Header records no bit definitions with the prefix {_prefix}, so its "
+                "mask "
                 "values cannot be interpreted."
             )
         expected = {cls.bit(key): key for key in cls.all_keys()}
@@ -2979,14 +3093,17 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
             raise BitMaskError(
                 f"Bit definitions in the file do not match {cls.__name__}: "
                 + "; ".join(differences)
-                + ".  Mask values written under different definitions mean different things."
+                + ".  Mask values written under different definitions mean different "
+                "things."
             )
         keyword = f"{_prefix}H"
         if keyword in hdr and hdr[keyword] != cls.fingerprint():
             warnings.warn(
                 f"The bit names in the file match {cls.__name__}, but its fingerprint "
-                f"({keyword} = {hdr[keyword]!r}) does not match {cls.fingerprint()!r}: at least "
-                "one bit description has changed since the file was written.  Check that "
+                f"({keyword} = {hdr[keyword]!r}) does not match {cls.fingerprint()!r}: "
+                "at least "
+                "one bit description has changed since the file was written.  Check "
+                "that "
                 "each bit still means what it did.",
                 BitMaskWarning,
                 stacklevel=2,
@@ -3063,7 +3180,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
             position = int(value).bit_length() - 1
             if position > 63:
                 raise BitMaskError(
-                    f"{flag_name_map.__name__}.{key} has the value 2**{position}, beyond "
+                    f"{flag_name_map.__name__}.{key} has the value 2**{position}, "
+                    "beyond "
                     "bit 63, the last a BitMask can declare."
                 )
             description = vars(value).get("__doc__")
@@ -3107,8 +3225,10 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         clashes = [key for key in cls.all_keys() if lower.count(key.lower()) > 1]
         if len(clashes) > 0:
             raise BitMaskError(
-                f"{cls.__name__} cannot be converted to a BitFlagNameMap: the bit names "
-                f"{clashes} differ only in case, and a map looks names up without regard "
+                f"{cls.__name__} cannot be converted to a BitFlagNameMap: the bit "
+                "names "
+                f"{clashes} differ only in case, and a map looks names up without "
+                "regard "
                 "to case."
             )
         # Created as extend_bit_flag_map creates a map, but without its

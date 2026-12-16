@@ -88,3 +88,7 @@ All notable changes to `bitmask` are recorded here. Versions are git tags; see
 - Added a guide to migrating from `astropy.nddata.bitmask` to `README.md`.
 - Fixed: a bit name can no longer begin with an underscore, which let a bit
   replace a private attribute of `BitMask`.
+- Added "Interface choices", "Methods of your own" and "Masks in `NDData`"
+  sections to `README.md`.
+- A `flag` that isn't a name, a selector or a list of them, such as a number
+  or a boolean array, now raises `BitMaskError` saying what it was.

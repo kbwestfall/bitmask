@@ -16,7 +16,7 @@ other path is relative to the top of the repository, where commands are run.
 | 1. Correctness, robustness, the mask instance and selectors | Done; committed as `1eb7505` and `0614a38`; CI passes on GitHub |
 | 2. Definitions and output | Done; committed as `8a9b845`; CI passes on GitHub |
 | 3. Replacing astropy's functions | Done; committed as `141339c`; CI passes on GitHub |
-| 4. Documentation | Not started |
+| 4. Documentation | Done; not yet committed |
 | 5. The astropy branch | Not started |
 | 6. The APE | Not started |
 
@@ -833,6 +833,88 @@ to come when the names are used.
 - The four functional `bitmask_vs_nddata/` scripts run, also with `-W error`.
 - Every `bitmask.rst` example has a doctested equivalent in `README.md`.
 
+## Phase 4: documentation
+
+Started 2026-12-16, from commit `be81952`. It covers plan §9's Phase 4 list.
+
+| Item (plan §9, Phase 4) | Status |
+|---|---|
+| 1. The README, the docstrings and `CHANGELOG.md` | Done; D50, D51 |
+| 2. `bitmask_vs_nddata/` re-run and `bitmask_vs_nddata.md` updated | Done; D49; closes D29 |
+| 3. The usage guide for Design A and the migration guide | Done; D48 |
+| 4. "Interface choices" | Done |
+
+No questions needed settling before starting: the plan lists what each item covers.
+
+**What was done.**
+- **"Interface choices"** (item 4): a new top-level section of `README.md`, before the
+  migration guide, with a doctested example for each point the plan lists: bits are named,
+  never compared by value (equality misses elements with a second bit, so a selector isn't an
+  integer); `without` (not tested) against `none_of` (rejected), which replace `dc3`'s
+  `exclude` and `and_not`; `flagged(invert=True)` against `~mask`, which differ as soon as
+  more than one bit is selected; why `~` flips only declared bits that can be set; and
+  undeclared bits, ignored by the methods after the warning but counted by the boolean
+  conversion (D35).
+- **The usage guide** (item 3): two new subsections of "Usage": "Methods of your own", a
+  selection named as a method of the mask class, and "Masks in `NDData`" (D48). The
+  migration guide from Phase 3 needed no change.
+- **The docstrings** (item 1): checked against the design. The module docstring gains a
+  "Bit flag name maps" section pointing at the converters and the deprecated functions; its
+  attribution paragraph and the `BitMaskMeta` docstring were rewrapped to 88 columns. Nothing
+  else was stale.
+- **`bitmask_vs_nddata/`** (item 2): `edge_cases.py` replaces its dictionary declaration of a
+  65th bit with a `Bit` above position 63, gives `bitmask` results for "two names for one bit"
+  and "redefining a flag" (now refused, and now through the class rather than the mapping),
+  and adds "the same name twice in one declaration" and "a value with an undeclared bit".
+  `selection.py` uses `invert=True` for the good pixels and adds a row with `parse`. All five
+  scripts run, the four functional ones with `-W error`.
+- **`bitmask_vs_nddata.md`** (item 2): rewritten for the current design (D49), with the same
+  thirteen sections and the plan's rule of pros and cons with no recommendation. Its doctests
+  pass again, closing D29.
+- `CHANGELOG.md` records the README sections.
+
+**Deviations.**
+- **D48. A README section on masks in `NDData` as astropy stands.** The plan doesn't ask for
+  one, but checking the comparison's §8 showed that a mask instance already works as an
+  `NDData` mask: `NDData` keeps it, slicing keeps it, and `handle_mask=np.bitwise_or`
+  arithmetic returns a mask of the same class. The default arithmetic and `CCDData` reduce it
+  to a boolean array, True wherever any bit is set. The section documents this, doctested,
+  and is to be rewritten when Phase 5 changes `CCDData` and the arithmetic.
+- **D49. `bitmask_vs_nddata.md` is rewritten in place**, not kept as a record beside a new
+  version; the first version is in the git history, which the document says. Its
+  comparisons now reflect the current design, so several conclusions reverse: declarations
+  are explicit on both sides and `bitmask` refuses every collision; both lock their
+  definitions; `bitmask` has attribute access; `flagged` is as fast as astropy (1.0× on every
+  row, against up to 16× before Phase 1); astropy is required. The astropy side is astropy
+  as released, not the deprecated copy in `bitmask`. The changes to the scripts' cases are
+  listed above.
+
+- **D50. Message strings rewrapped to 88 columns** (found during the phase; fixed at the
+  user's request, 2026-12-16). About 45 lines of exception and warning messages in
+  `bitmask.py`, from every phase, ran to 89–97 columns, against `AGENTS.md`, which asks for
+  strings to be wrapped by hand since `ruff format` doesn't and `E501` is off. Each was split
+  at a space outside any f-string field, by a script that checked that the module's AST,
+  without positions, was unchanged, so no message changed. The copied astropy code was left
+  alone (D41).
+- **D51. A `flag` of the wrong type raises `BitMaskError`** (found during the phase; fixed
+  at the user's request, 2026-12-16). Passing a boolean array where a selector belongs, as
+  `self.flagged(flag=self.NODATA | self.SATURATED)` does on an instance, where the bit
+  attributes are planes, failed inside `_names` with
+  `TypeError: 'numpy.bool' object is not iterable`. `_names` now expands only iterables that
+  can hold names (lists, tuples, sets, arrays of strings or objects), and raises
+  `BitMaskError` for anything else, describing what was given. A boolean array, a plane or a
+  bool adds that selectors come from the class (`ImageBitMask.NODATA`); an integer points to
+  `from_value()`. Not in the plan.
+
+### Verification at the end of Phase 4
+
+- `uv run ruff check` and `uv run ruff format --check` are clean.
+- `uv run pytest`: 584 passed, including the README doctests.
+- `uv run pytest --doctest-glob=bitmask_vs_nddata.md claude/bitmask_vs_nddata.md`: passes.
+- `uv run tox`: all five environments pass, the oldest with numpy 2.0.0 and astropy 6.1.0.
+- All five `bitmask_vs_nddata/` scripts run, the four functional ones with `-W error`.
+- `timing.py`: 1.0× of astropy on every row, in two runs.
+
 ## Deviations from the plan
 
 | # | Phase | Item | Deviation | Status |
@@ -865,7 +947,7 @@ to come when the names are used.
 | D26 | 1 | 7 | Class-form `consolidate` returns new values; `flag_set` renamed `flag` | Done |
 | D27 | 1 | 7, 8 | Interface details the plan leaves open | Done |
 | D28 | 1 | 1 | `timing.py` times the attribute row with `np.asarray` | Done |
-| D29 | 1 | 7 | `bitmask_vs_nddata.md` doctests fail until Phase 4 | Phase 4 |
+| D29 | 1 | 7 | `bitmask_vs_nddata.md` doctests fail until Phase 4 | Closed in Phase 4 |
 | D30 | 1 | 7; §8 | Q-Z2: bit operators work on bits; no default array conversion | Done; APE to state |
 | D31 | 1 | 7 | `__array_function__`, and the edges of D30 | Done |
 | D32 | 2 | 3 | A `[RETIRED]` description is plain text; `RETIRED_BIT_PREFIX` removed | Done |
@@ -884,3 +966,7 @@ to come when the names are used.
 | D45 | 3 | 1 | Converter details | Done |
 | D46 | 3 | 3 | Migration guide's own eight-bit class; warnings off in the README | Done |
 | D47 | 3 | — | Bit names can't begin with an underscore | Done |
+| D48 | 4 | 3 | README section on masks in `NDData` as astropy stands | Done; changes in Phase 5 |
+| D49 | 4 | 2 | `bitmask_vs_nddata.md` rewritten in place; script cases updated | Done |
+| D50 | 4 | 1 | Message strings rewrapped to 88 columns | Done |
+| D51 | 4 | — | A `flag` of the wrong type raises `BitMaskError` | Done |

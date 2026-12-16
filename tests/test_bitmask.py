@@ -522,6 +522,35 @@ def test_unknown_bit_is_rejected():
         ExampleBitMask.flagged(np.zeros(3, dtype=int), flag="NO_SUCH_BIT")
 
 
+_PLANES = ExampleBitMask(np.array([0, 1, 2], dtype=np.uint8))
+
+
+@pytest.mark.parametrize(
+    ("flag", "match"),
+    [
+        (_PLANES.NODATA | _PLANES.CR, "not an array of bool.*take selectors"),
+        (_PLANES.NODATA, "not a BitPlane.*take selectors"),
+        (3, "not the raw value 3.*from_value"),
+        ([True], "not an object of type bool.*take selectors"),
+        ([None], "not an object of type NoneType"),
+        (np.array([1, 2]), "not an array of int64"),
+    ],
+)
+def test_flag_of_the_wrong_type_is_rejected(flag, match):
+    """A flag that is not a name or selector says what it was, and what to use."""
+    with pytest.raises(BitMaskError, match=match):
+        ExampleBitMask.flagged(np.zeros(3, dtype=int), flag=flag)
+
+
+def test_flag_array_of_names_is_accepted():
+    """An array of strings is a list of names."""
+    assert_array_equal(
+        ExampleBitMask.flagged(np.array([1, 2, 4]), flag=np.array(["NODATA", "CR"])),
+        [True, True, False],
+        err_msg="An array of bit names was not accepted as a flag",
+    )
+
+
 def test_too_many_bits_fails_when_the_class_is_declared():
     """More than 64 bits cannot fit: the 65th has no position left."""
     with pytest.raises(BitMaskCodingError, match="from 0 to 63"):

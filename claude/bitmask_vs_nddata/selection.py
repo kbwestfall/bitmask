@@ -44,6 +44,14 @@ def selection_tasks():
             ),
         ),
         (
+            "Same, from a configuration string",
+            "ImageBitMask.flagged(m, flag=ImageBitMask.parse('SATURATED,COSMICRAY'))",
+            (
+                "bitfield_to_boolean_mask(m, ignore_flags='~(SATURATED,COSMICRAY)', "
+                "flag_name_map=ImageDQ)"
+            ),
+        ),
+        (
             "Same, by DQ value (8 + 16 = 24)",
             "ImageBitMask.flagged(m, flag=ImageBitMask.from_value(24))",
             "bitfield_to_boolean_mask(m, ignore_flags='~24')",
@@ -66,7 +74,7 @@ def selection_tasks():
         ),
         (
             "Good pixels (inverted)",
-            "~ImageBitMask.flagged(m)",
+            "ImageBitMask.flagged(m, invert=True)",
             "bitfield_to_boolean_mask(m, good_mask_value=True)",
         ),
         (

@@ -115,8 +115,13 @@ def edge_cases():
             ),
         ),
         (
-            "Declaring a 65th bit",
-            "type('X', (BitMask,), {'bits': {f'B{i}': '' for i in range(65)}}).nbits",
+            "A value with an undeclared bit (bit 7)",
+            "ImageBitMask(np.array([128], dtype=np.uint8)).flagged()",
+            "bitfield_to_boolean_mask(np.array([128], dtype=np.uint8))",
+        ),
+        (
+            "Declaring a flag above bit 63",
+            "type('X', (BitMask,), {'bits': [Bit('B64', 64, '')]})",
             "type('X', (BitFlagNameMap,), {'B64': 1 << 64}).B64",
         ),
         (
@@ -126,12 +131,17 @@ def edge_cases():
         ),
         (
             "Two names for one bit",
-            None,
+            "type('X', (BitMask,), {'bits': [Bit('CR', 4, ''), Bit('COSMICRAY', 4, '')]})",
             "type('X', (BitFlagNameMap,), {'CR': 16, 'COSMICRAY': 16}).CR",
         ),
         (
+            "The same name twice in one declaration",
+            "type('X', (BitMask,), {'bits': [Bit('CR', 4, ''), Bit('CR', 5, '')]})",
+            "type('X', (BitFlagNameMap,), {'CR': 16, 'CR': 32}).CR",
+        ),
+        (
             "Redefining a flag",
-            "ImageBitMask.bits.__setitem__('USER', 'Changed') or ImageBitMask.bits['USER']",
+            "setattr(ImageBitMask, 'USER', 'Changed')",
             "setattr(ImageDQ, 'USER', 64)",
         ),
     ]
@@ -178,6 +188,7 @@ def main():
     """
     namespace = {
         "np": np,
+        "Bit": Bit,
         "BitMask": BitMask,
         "BitFlagNameMap": BitFlagNameMap,
         "ImageBitMask": ImageBitMask,
