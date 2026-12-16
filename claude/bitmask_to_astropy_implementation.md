@@ -13,7 +13,7 @@ other path is relative to the top of the repository, where commands are run.
 | Phase | Status |
 |---|---|
 | 0. Astropy's conventions and dependency floors | Done; committed through `070fdc1` |
-| 1. Correctness, robustness, the mask instance and selectors | Done locally; awaiting commit and the Q-Z2 review |
+| 1. Correctness, robustness, the mask instance and selectors | Done; first pass committed as `1eb7505`, the Q-Z2 change (D30, D31) awaiting commit |
 | 2. Definitions and output | Not started |
 | 3. Replacing astropy's functions | Not started |
 | 4. Documentation | Not started |
@@ -386,9 +386,9 @@ the class's side of §8 items 1–6.
 | 4. Check names when a class is declared (W4) | Done; D22, D23 |
 | 5. Unsigned by default (W5) | Done; D4 closed |
 | 6. Array API readiness (Q-S) | Done, except D19 |
-| 7. One class (W6, Design A, §8 items 1–6) | Done; D20, D21, D24–D28 |
+| 7. One class (W6, Design A, §8 items 1–6) | Done; D20, D21, D24–D28, D30, D31 |
 | 8. `BitSelector` (W7, Q-W, Q-Z1) | Done; D18, D29 |
-| Q-Z2 review (§14) | Awaiting the user |
+| Q-Z2 review (§14) | Decided 2026-12-16: bit operators work on bits (D30) |
 
 **What was done.** `src/bitmask/bitmask.py` was rewritten, and `tests/test_bitmask.py` with
 it.
@@ -406,10 +406,10 @@ it.
 - **`BitSelector`**, with `any_of`, `without`, `none_of`, `select(...)`, `to_dict()`,
   `from_value(...)`, `|` between selectors, the `repr`, `int()`, equality, hashing and
   pickling described in item 8. `exclude=` and `and_not=` are gone.
-- **The boolean view** (§8 items 1–6): `__array__`, `__array_ufunc__`, the operators
-  through `NDArrayOperatorsMixin`, `__getitem__`, `__setitem__`, `shape`, `ndim`, `size`,
-  `dtype` (`bool`), `any`, `all`, `sum`, `copy`, `__len__`, `__iter__`, `identical` and
-  `__repr__`. There is no `astype`.
+- **The mask as data** (§8 items 1–6, as changed by the Q-Z2 decision, D30): `__array__`,
+  `__array_ufunc__`, `__array_function__`, the operators through `NDArrayOperatorsMixin`,
+  `__getitem__`, `__setitem__`, `shape`, `ndim`, `size`, `dtype`, `any`, `all`, `sum`,
+  `copy`, `__len__`, `__iter__`, `identical` and `__repr__`. There is no `astype`.
 - **The one-pass `flagged`** (item 1), and `np.asarray` for array-like input (item 2).
 - **The lock** (item 3): `bits` is a `MappingProxyType` of a copy, and `BitMaskMeta` refuses
   reassigning or deleting `bits`, `prefix` and every bit attribute, inherited ones included.
@@ -464,8 +464,8 @@ boolean array directly, and brought every row to 1.0–1.1× (D19).
     `BitMaskWarning` as the check at creation, which is Phase 2 (§6.4). Both are added
     together.
   - `invert=` (item 8 says it "stays", and §8 item 3 has `~mask` return
-    `flagged(invert=True)`): `flagged` never had it. `~mask` gives the same result now,
-    through the boolean view. `invert=` is added in Phase 2, if it is still wanted.
+    `flagged(invert=True)`): `flagged` never had it. Since D30, `~mask` inverts bits
+    instead. `invert=` is added in Phase 2, if it is still wanted.
   - `parse` (item 8's last point): it doesn't exist until Phase 2, so it isn't yet reserved.
     The reserved names are computed from `BitMask`'s public attributes, so it will be once
     it's added.
@@ -491,43 +491,86 @@ boolean array directly, and brought every row to 1.0–1.1× (D19).
   - `unpack` with a selector refuses a "none of" part;
   - `from_value` reads a negative numpy signed integer as its bits (as
     `ImageBitMask.flagged` does), and refuses a negative Python `int`;
-  - in-place `mask |= other` between masks of the same class works in the same array, and
-    refuses a wider integer type than the mask's ("could lose bits"). Every other in-place
-    operator on a mask (`&=`, `^=`, `|=` with a boolean array) raises `BitMaskError`, since
-    its result is boolean.
+  - the in-place operators are covered by D30.
 - **D28. `timing.py`'s "by attribute" row** times `np.asarray(mask.SATURATED)`, since the
   attribute now returns a lazy plane and computes nothing by itself.
 - **D29. `bitmask_vs_nddata.md`'s doctests now fail**, on its `BitMaskArray` import. The
   document is kept as a record, as the plan says, and is rewritten in Phase 4.
+- **D30. Q-Z2 decided: bit operators work on bits** (see the Q-Z2 section below). This
+  reverses the conclusion of §8, that to `numpy` a mask is the boolean array `flagged()`
+  (Q-C), and changes §8 items 1–4 and 6, and Q-V:
+  - item 1: `__array__` with no type raises, and `dtype=bool` gives "any bit set", not
+    `flagged()`;
+  - items 2 and 3: `&`, `^` and `~` work on the bits and return a mask, and every operator
+    refuses booleans and raw integers; other ufuncs see the integers, not the boolean view;
+  - item 4: one element gives its integer value, not whether it is flagged;
+  - item 6 and Q-V: `dtype`, `any`, `all` and `sum` follow the integers; `==` compares
+    values, and refuses anything but a mask of the same class.
+
+  **Consequences for Phases 5 and 6**, which the APE must state:
+  - `data[ccd.mask]` raises for a `BitMask` mask, in astropy and downstream; the code must
+    say `ccd.mask.flagged()`. This is loud, not silent.
+  - `ccd1.mask & ccd2.mask`, with both masks of the same class, silently becomes bitwise: a
+    pixel flagged `SATURATED` in one and `COSMICRAY` in the other has no bits in the result.
+    With a boolean mask on either side it raises.
+  - `np.ma.array(data, mask=ccd.mask)` keeps working, but masks wherever any bit is set,
+    including undeclared and retired bits, which `flagged()` would leave out.
+  - `NDData`'s default `handle_mask=np.logical_or` returns a plain boolean array; Phase 5
+    already planned to combine masks of the same class with `bitwise_or`.
+- **D31. Details of D30 the decision left open:**
+  - `__array_function__` is defined, so numpy functions that aren't ufuncs
+    (`np.count_nonzero`, `np.where`, `np.concatenate`, …) see the integer array, as the
+    decision asks, instead of raising through the missing default conversion;
+  - a ufunc other than the bit operators can't write into a mask (`mask += 1` raises);
+  - for the bit operators, `reduce`, `accumulate` and `outer` work on the bits (at first
+    they raised; changed at the user's request, 2026-12-16). An array result is a mask of the
+    same class and a reduction to one value a plain integer, as indexing one element is;
+    `outer` takes only masks of the same class; a `dtype=` that would lose bits is refused.
+    `at` stays refused, since its values are raw integers, and so is `initial=`, a raw
+    value;
+  - `mask == None` and other comparisons with non-masks raise, like any other operand;
+  - a `BitPlane` defers to a mask in a mixed operation, so `mask.CR | mask` gives the same
+    error as `mask | mask.CR`; a plane still can't be the target of an in-place operator.
 
 ### Verification at the end of Phase 1
 
 - `uv run ruff check`: all checks pass. `uv run ruff format --check`: 8 files already
   formatted.
-- `uv run pytest`: 357 passed, including the README doctests.
+- `uv run pytest`: 386 passed, including the README doctests (after D30 and D31).
 - `uv run tox`: all five environments pass. `py312-test-oldestdeps` ran with numpy 2.0.0 and
   astropy 6.1.0.
 - All five `bitmask_vs_nddata/` scripts run, and `selection.py` agrees with astropy on all 8
   tasks.
-- `timing.py`: within 1.1× of astropy on every row (above).
+- `timing.py`: within 1.1× of astropy on every row (above); 0.9–1.1× when re-run after
+  D30, which doesn't touch `flagged`.
 
-### Q-Z2, to revisit with the user
+### Q-Z2, revisited with the user (2026-12-16)
 
-As implemented, following §8 items 2–3:
+**As first implemented**, following §8 items 2–3: `|` between masks of the same class
+combined bits and returned a mask; `&`, `^`, `~`, every other operator and ufunc, and any
+mix with a boolean array used the boolean view (`flagged()`) and returned booleans; and
+`np.asarray(mask)` and `data[mask]` gave the boolean view.
+
+**The decision.** The user judged that mix, where some operators act on bits and others
+don't, to be non-intuitive in the long run, and chose that bit operators on a `BitMask` act
+as bit operators, accepting that this complicates adoption into `NDData` and `CCDData`. Four
+follow-up choices were made at the same time, each as recommended. The result is D30.
 
 | Expression | Result |
 |---|---|
-| `a \| b`, same class | A mask of that class; bits combined; the wider integer type of the two |
-| `a \| b`, different classes | `BitMaskError` ("different definitions") |
-| `a & b`, `a ^ b` | Boolean, on the boolean views |
-| `~a` | Boolean, `a.flagged()` inverted |
-| `a \| boolean_array` (and `&`, `^`) | Boolean |
-| `a \|= b`, same class | In place, in `a.array`; refused if `b`'s type is wider |
-| `a &= b`, `a ^= b`, `a \|= boolean_array` | `BitMaskError` |
-| `np.logical_or(a, b)` and other ufuncs | Boolean |
-| `a == b` | Boolean, element by element; `a.identical(b)` compares the bits |
-
-The user's decision is recorded here once made.
+| `a \| b`, `a & b`, `a ^ b`, same class | A mask of that class; the wider integer type of the two |
+| `~a` | A mask; toggles the declared, non-retired bits only |
+| `a \|= b`, `a &= b`, `a ^= b`, same class | In place, in `a.array`; refused if `b`'s type is wider |
+| Any of these with another class, a boolean array, raw integers or a `BitPlane` | `BitMaskError` |
+| `np.bitwise_or.reduce(a, axis=0)`, `accumulate`, `outer` | A mask; a full reduction gives an integer |
+| `np.bitwise_or.at(a, ...)`, `initial=` | `BitMaskError` |
+| `a == b`, `a != b`, same class | Boolean array, element by element on the values |
+| `==`, `!=` with anything else | `BitMaskError` (`TypeError` for a selector) |
+| `np.logical_or(a, x)`, `a + 1`, `a < b`, other ufuncs | As for `a.array`; plain results |
+| `np.count_nonzero(a)`, `np.concatenate`, other numpy functions | As for `a.array` |
+| `np.asarray(a)`, `data[a]` | `BitMaskError`; say `a.array` or `a.flagged()` |
+| `np.asarray(a, dtype=bool)`, `np.ma.array(data, mask=a)` | True wherever any bit is set |
+| `a.dtype`, `a[i, j]`, `a.any()`, `a.all()`, `a.sum()`, `bool(a)`, iteration | As for `a.array` |
 
 ## Deviations from the plan
 
@@ -559,6 +602,8 @@ The user's decision is recorded here once made.
 | D24 | 1 | 7 | Bits dropped by a subclass raise `AttributeError` | Done |
 | D25 | 1 | 7, 8 | `BitMaskMeta`, `BitSelector` and `BitPlane` exported | Done |
 | D26 | 1 | 7 | Class-form `consolidate` returns new values; `flag_set` renamed `flag` | Done |
-| D27 | 1 | 7, 8 | Interface details the plan leaves open, including in-place `\|=` | Done |
+| D27 | 1 | 7, 8 | Interface details the plan leaves open | Done |
 | D28 | 1 | 1 | `timing.py` times the attribute row with `np.asarray` | Done |
 | D29 | 1 | 7 | `bitmask_vs_nddata.md` doctests fail until Phase 4 | Phase 4 |
+| D30 | 1 | 7; §8 | Q-Z2: bit operators work on bits; no default array conversion | Done; APE to state |
+| D31 | 1 | 7 | `__array_function__`, and the edges of D30 | Done |

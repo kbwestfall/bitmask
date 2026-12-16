@@ -67,12 +67,12 @@ the bit attributes or from a dictionary:
 Masks as data
 -------------
 
-An instance holds an integer array, ``mask.array``.  To :mod:`numpy`, it
-behaves as the boolean array of flagged elements (:func:`BitMask.flagged`), so
-that code written for a boolean mask keeps working: ``data[mask]``,
-``np.ma.array(data, mask=mask)``, ``mask.any()`` and the logical operators.
-The integer values are reached through ``mask.array``, or by asking for an
-integer type (``np.asarray(mask, dtype=np.uint16)``).
+An instance holds an integer array, ``mask.array``.  The bit operators work on
+its bits: ``a | b``, ``a & b``, ``a ^ b`` and ``~a`` give a mask of the same
+class, and refuse a mask of another class, a boolean array or raw integers.
+Every other :mod:`numpy` function treats a mask as its integer array.  A mask
+has no default conversion to an array, so ``data[mask]`` raises: say which
+array is meant, ``mask.array`` or ``mask.flagged()``.
 
 Retiring a bit
 --------------
@@ -528,7 +528,7 @@ class BitSelector:
                 and other._any_of == self._any_of
                 and other._none_of == self._none_of
             )
-        if isinstance(other, (int, np.integer, np.ndarray)):
+        if isinstance(other, (int, np.integer, np.ndarray, BitMask, BitPlane)):
             raise _selector_operand_error("a comparison")
         return False
 
@@ -625,12 +625,16 @@ class BitPlane(NDArrayOperatorsMixin):
         return plane if dtype is None else plane.astype(dtype)
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
-        if any(isinstance(out, (BitMask, BitPlane)) for out in kwargs.get("out", ())):
+        out = kwargs.get("out", ())
+        if any(isinstance(x, BitMask) for x in (*inputs, *out)):
+            # A mask decides what may be combined with it.
             return NotImplemented
-        args = [
-            np.asarray(x) if isinstance(x, (BitMask, BitPlane)) else x for x in inputs
-        ]
-        return getattr(ufunc, method)(*args, **kwargs)
+        if any(isinstance(x, BitPlane) for x in out):
+            raise BitMaskError(
+                f"A bit plane is computed, so it cannot hold the result of "
+                f"{ufunc.__name__}.  Assign to mask.BIT[...] instead."
+            )
+        return getattr(ufunc, method)(*_plain_operands(inputs), **kwargs)
 
     @property
     def shape(self):
@@ -763,6 +767,194 @@ def _is_bit_attribute(cls, name):
         if name in base.__dict__:
             return isinstance(base.__dict__[name], _BitAttribute)
     return False
+
+
+def _plain_operands(obj):
+    """
+    Replace masks and bit planes with plain arrays, for :mod:`numpy`.
+
+    A mask becomes its integer array and a bit plane its boolean array.
+    Lists, tuples and dictionaries are searched, so that functions taking a
+    sequence of arrays, such as :func:`numpy.concatenate`, see them too.
+
+    Parameters
+    ----------
+    obj : object
+        An operand, or a list, tuple or dictionary of operands.
+
+    Returns
+    -------
+    object
+        ``obj``, with every mask and bit plane replaced.
+    """
+    if isinstance(obj, BitMask):
+        return obj._require_array()
+    if isinstance(obj, BitPlane):
+        return np.asarray(obj)
+    if isinstance(obj, (list, tuple)):
+        return type(obj)(_plain_operands(x) for x in obj)
+    if isinstance(obj, dict):
+        return {key: _plain_operands(value) for key, value in obj.items()}
+    return obj
+
+
+def _describe_operand(obj):
+    """
+    Describe an operand for an error message.
+
+    Parameters
+    ----------
+    obj : object
+        The operand.
+
+    Returns
+    -------
+    str
+        A short description, such as ``"an array of bool"``.
+    """
+    if isinstance(obj, BitPlane):
+        return "a BitPlane, which is boolean"
+    if isinstance(obj, np.ndarray):
+        return f"an array of {obj.dtype}"
+    if isinstance(obj, (int, np.integer)) and not isinstance(obj, bool):
+        return f"the raw value {int(obj)}"
+    return f"an object of type {type(obj).__name__}"
+
+
+def _mask_operands(ufunc, inputs):
+    """
+    Check that the operands of a ufunc are masks of one class.
+
+    Parameters
+    ----------
+    ufunc : :class:`numpy.ufunc`
+        The ufunc, named in the error messages.
+    inputs : tuple
+        Its operands.
+
+    Returns
+    -------
+    tuple
+        The operands, all instances of the same :class:`BitMask` subclass.
+
+    Raises
+    ------
+    BitMaskError
+        Raised if an operand is not a mask, or the masks are of different
+        classes.
+    """
+    cls = next(type(x) for x in inputs if isinstance(x, BitMask))
+    for x in inputs:
+        if not isinstance(x, BitMask):
+            raise BitMaskError(
+                f"{ufunc.__name__} with a {cls.__name__} takes only {cls.__name__} masks, "
+                f"not {_describe_operand(x)}.  Use mask.flagged() for the flagged elements "
+                f"as booleans, or wrap integer values as {cls.__name__}(values)."
+            )
+        if type(x) is not cls:
+            raise BitMaskError(
+                f"Cannot combine {cls.__name__} and {type(x).__name__}, which are "
+                "different definitions."
+            )
+    return inputs
+
+
+def _bit_operation(ufunc, method, inputs, kwargs):
+    """
+    Apply a bit operator (``|``, ``&``, ``^`` or ``~``) to masks.
+
+    The operands must be masks of one class, and the result is a mask of that
+    class, of their common integer type.  ``~`` toggles the declared bits that
+    are not retired, and leaves undeclared and retired bits as they are.
+
+    Besides a plain call, the binary operators support ``reduce``,
+    ``accumulate`` and ``outer``: for example,
+    ``np.bitwise_or.reduce(mask, axis=0)`` combines the bits along an axis.
+    A result that is an array is a mask; a reduction to a single value is a
+    plain integer, as indexing one element is.  ``at`` is refused, since its
+    values are raw integers, and so is ``initial=``, which is a raw value.
+
+    Parameters
+    ----------
+    ufunc : :class:`numpy.ufunc`
+        :data:`numpy.bitwise_or`, :data:`numpy.bitwise_and`,
+        :data:`numpy.bitwise_xor` or :data:`numpy.invert`.
+    method : str
+        The ufunc method: ``"__call__"``, ``"reduce"``, ``"accumulate"`` or
+        ``"outer"``.
+    inputs : tuple
+        The operands.
+    kwargs : dict
+        The ufunc's keyword arguments.  ``out`` may name one mask of the same
+        class, which receives the result.  ``dtype``, if given, must hold
+        every bit of the operands.
+
+    Returns
+    -------
+    BitMask, :class:`numpy.integer`
+        The result, or the ``out`` mask if one was given.
+
+    Raises
+    ------
+    BitMaskError
+        Raised if an operand or ``out`` is not a mask of the same class, the
+        operands have no common integer type, ``dtype`` or ``out`` cannot
+        hold the result, or the method is ``at`` or given ``initial``.
+    """
+    if method == "at":
+        raise BitMaskError(
+            f"{ufunc.__name__}.at is not defined for a mask, since its values are raw "
+            "integers.  Use mask.turn_on(flag, select=...) and the other writing "
+            "methods, or operate on mask.array."
+        )
+    masks = _mask_operands(ufunc, inputs)
+    cls = type(masks[0])
+    if "initial" in kwargs:
+        raise BitMaskError(
+            f"initial= is a raw value, so {ufunc.__name__}.{method} on a mask does not "
+            "take it."
+        )
+    arrays = [mask._require_array() for mask in masks]
+    result_type = np.result_type(*arrays)
+    if result_type.kind not in "iu":
+        raise BitMaskError(
+            "The arrays of these masks have no common integer type: "
+            f"{', '.join(str(a.dtype) for a in arrays)}."
+        )
+    if kwargs.get("dtype") is not None:
+        dtype = np.dtype(kwargs["dtype"])
+        if dtype.kind not in "iu" or not np.can_cast(
+            result_type, dtype, casting="safe"
+        ):
+            raise BitMaskError(
+                f"A {cls.__name__} of {result_type} cannot be combined as {dtype} "
+                "without losing bits."
+            )
+        result_type = dtype
+    if ufunc is np.invert and method == "__call__":
+        operation = np.bitwise_xor
+        operands = (arrays[0], cls._combined_value(cls.keys(), arrays[0]))
+    else:
+        # np.invert has no other methods; numpy raises for them itself.
+        operation = getattr(ufunc, method)
+        operands = arrays
+    kwargs = dict(kwargs)
+    out = kwargs.pop("out", ())
+    if len(out) == 0:
+        result = operation(*operands, **kwargs)
+        return cls(result) if isinstance(result, np.ndarray) else result
+    if len(out) != 1 or type(out[0]) is not cls:
+        raise BitMaskError(
+            f"The result of {ufunc.__name__} on {cls.__name__} masks can only be written "
+            f"into a {cls.__name__}."
+        )
+    target = out[0]._require_array()
+    if not np.can_cast(result_type, target.dtype, casting="safe"):
+        raise BitMaskError(
+            f"Writing {result_type} bits into a {target.dtype} mask could lose bits."
+        )
+    operation(*operands, out=target, **kwargs)
+    return out[0]
 
 
 class BitMaskMeta(type):
@@ -1091,18 +1283,32 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
     ``mask.array`` is None, and every operation on the data raises
     :class:`BitMaskError` until one is given, by setting ``mask.array``.
 
-    To :mod:`numpy`, an instance behaves as the boolean array of flagged
-    elements, :func:`flagged`:
+    How an instance behaves as data:
 
-    - ``np.asarray(mask)``, ``data[mask]``, ``np.ma.array(data, mask=mask)``,
-      ufuncs and the operators all use the boolean view.  The one exception is
-      ``|`` (``np.bitwise_or``) between two instances of the same class, which
-      combines the bits and returns an instance.
-    - ``np.asarray(mask, dtype=<integer type>)`` returns the bit values, cast
-      to that type; a cast that could lose bits raises :class:`BitMaskError`.
+    - The bit operators ``|``, ``&``, ``^`` and ``~`` (and
+      :data:`numpy.bitwise_or`, :data:`numpy.bitwise_and`,
+      :data:`numpy.bitwise_xor` and :data:`numpy.invert`) return an instance
+      of the same class, of the operands' common integer type.  ``~`` toggles
+      only the declared bits that are not retired.  The in-place forms write
+      into the existing array, and refuse an operand of a wider type.
+      ``reduce``, ``accumulate`` and ``outer`` work too, so that
+      ``np.bitwise_or.reduce(mask, axis=0)`` combines bits along an axis;
+      ``at`` is refused, since its values are raw integers.
+    - ``==`` and ``!=`` compare the values element by element and return a
+      boolean array; :func:`identical` compares whole masks.
+    - The operators and ``==`` refuse an instance of another class, a
+      boolean array and raw integers, with :class:`BitMaskError`.  Use
+      ``mask.flagged()`` for booleans, or wrap integers as ``Cls(values)``.
+    - Every other :mod:`numpy` function or ufunc treats an instance as its
+      integer array, and returns plain arrays.
+    - There is no conversion without a type, so ``np.asarray(mask)`` and
+      ``data[mask]`` raise :class:`BitMaskError`.  With ``dtype=bool``, as
+      :func:`numpy.ma.array` asks, the result is True wherever any bit is set;
+      with an integer type, the values, refusing a cast that could lose bits.
     - Indexing with a slice or an index array returns an instance wrapping
-      the selected values, and indexing a single element returns whether it
-      is flagged.  The integer value of an element is ``mask.array[i, j]``.
+      the selected values, and indexing a single element returns its integer
+      value.  ``dtype``, ``any()``, ``all()``, ``sum()``, :func:`bool` and
+      iteration also follow the integer array.
     - There is no ``astype``, since it would be ambiguous: use
       ``mask.flagged().astype(...)`` or ``mask.array.astype(...)``.
     """
@@ -1955,10 +2161,9 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
     @property
     def dtype(self):
         """
-        The type numpy sees, always :class:`bool`; see ``array.dtype`` for the
-        integer type.
+        The integer type of the array.
         """
-        return np.dtype(bool)
+        return self._require_array().dtype
 
     def __len__(self):
         return len(self._require_array())
@@ -1967,18 +2172,25 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         return (self[i] for i in range(len(self)))
 
     def __bool__(self):
-        return bool(np.asarray(self))
+        return bool(self._require_array())
 
     def __array__(self, dtype=None, copy=None):
         array = self._require_array()
-        if dtype is None or np.dtype(dtype) == np.dtype(bool):
+        name = type(self).__name__
+        if dtype is None:
+            raise BitMaskError(
+                f"This {name} has no conversion to an array without a type.  Use mask.array "
+                "for the integer values, or mask.flagged() for the flagged elements as "
+                "booleans."
+            )
+        _dtype = np.dtype(dtype)
+        if _dtype == np.dtype(bool):
             if copy is False:
                 raise ValueError(
-                    "The boolean view of a mask is computed, so it cannot be returned without "
-                    "a copy."
+                    "The booleans of a mask are computed, so they cannot be returned "
+                    "without a copy."
                 )
-            return type(self).flagged(array)
-        _dtype = np.dtype(dtype)
+            return array != 0
         if _dtype.kind not in "iu":
             raise BitMaskError(
                 f"A mask converts to booleans or to an integer type, not to {_dtype}."
@@ -1992,52 +2204,32 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         out = kwargs.get("out", ())
-        combines_bits = (
-            ufunc is np.bitwise_or
-            and method == "__call__"
-            and len(inputs) == 2
-            and all(isinstance(x, BitMask) for x in inputs)
-        )
-        if combines_bits:
-            first, second = inputs
-            if type(first) is not type(second):
+        if ufunc in (np.bitwise_or, np.bitwise_and, np.bitwise_xor, np.invert):
+            return _bit_operation(ufunc, method, inputs, kwargs)
+        if ufunc in (np.equal, np.not_equal):
+            masks = _mask_operands(ufunc, inputs)
+            if any(isinstance(x, (BitMask, BitPlane)) for x in out):
                 raise BitMaskError(
-                    f"Cannot combine the bits of {type(first).__name__} and "
-                    f"{type(second).__name__}, which are different definitions."
+                    f"The result of {ufunc.__name__} is boolean, which a mask cannot hold."
                 )
-        if any(isinstance(x, BitPlane) for x in out):
-            return NotImplemented
-        if any(isinstance(x, BitMask) for x in out):
-            # Only mask |= mask works in place: every other result is the
-            # boolean view, which a mask cannot hold.
-            if not combines_bits or len(out) != 1 or out[0] is not first:
-                raise BitMaskError(
-                    f"A mask cannot hold the boolean result of {ufunc.__name__}.  "
-                    "Assign the result to a new name, or operate on mask.array."
-                )
-            target = first._require_array()
-            source = second._require_array()
-            if not np.can_cast(source.dtype, target.dtype, casting="safe"):
-                raise BitMaskError(
-                    f"Combining {source.dtype} bits into a {target.dtype} mask could "
-                    "lose bits."
-                )
-            np.bitwise_or(target, source, out=target)
-            return first
-        if combines_bits:
-            return type(first)(
-                np.bitwise_or(first._require_array(), second._require_array(), **kwargs)
+            return getattr(ufunc, method)(
+                *(mask._require_array() for mask in masks), **kwargs
             )
-        args = [
-            np.asarray(x) if isinstance(x, (BitMask, BitPlane)) else x for x in inputs
-        ]
-        return getattr(ufunc, method)(*args, **kwargs)
+        if any(isinstance(x, (BitMask, BitPlane)) for x in out):
+            raise BitMaskError(
+                f"Only the bit operators (|, &, ^, ~) write into a mask, not "
+                f"{ufunc.__name__}.  Operate on mask.array to change the values directly."
+            )
+        return getattr(ufunc, method)(*_plain_operands(inputs), **kwargs)
+
+    def __array_function__(self, func, types, args, kwargs):
+        return func(*_plain_operands(args), **_plain_operands(kwargs))
 
     def __getitem__(self, item):
         values = self._require_array()[item]
         if isinstance(values, np.ndarray):
             return type(self)(values)
-        return type(self).flagged(values)
+        return values
 
     def __setitem__(self, item, value):
         array = self._require_array()
@@ -2063,21 +2255,26 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
 
     def any(self, *args, **kwargs):
         """
-        Test whether any element is flagged; see :meth:`numpy.ndarray.any`.
+        Test whether any value is non-zero, as :meth:`numpy.ndarray.any` does
+        for ``mask.array``.  ``mask.flagged().any()`` tests only the declared
+        bits.
         """
-        return np.asarray(self).any(*args, **kwargs)
+        return self._require_array().any(*args, **kwargs)
 
     def all(self, *args, **kwargs):
         """
-        Test whether every element is flagged; see :meth:`numpy.ndarray.all`.
+        Test whether every value is non-zero, as :meth:`numpy.ndarray.all`
+        does for ``mask.array``.  ``mask.flagged().all()`` tests only the
+        declared bits.
         """
-        return np.asarray(self).all(*args, **kwargs)
+        return self._require_array().all(*args, **kwargs)
 
     def sum(self, *args, **kwargs):
         """
-        Count the flagged elements; see :meth:`numpy.ndarray.sum`.
+        Sum the integer values, as :meth:`numpy.ndarray.sum` does for
+        ``mask.array``.  ``mask.flagged().sum()`` counts the flagged elements.
         """
-        return np.asarray(self).sum(*args, **kwargs)
+        return self._require_array().sum(*args, **kwargs)
 
     def copy(self):
         """
@@ -2089,8 +2286,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         """
         Determine whether another mask has the same class and values.
 
-        Unlike ``==``, which compares the boolean views element by element,
-        this compares whole masks.
+        Unlike ``==``, which compares the values element by element, this
+        compares whole masks and returns a single answer.
 
         Parameters
         ----------

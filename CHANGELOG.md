@@ -43,10 +43,14 @@ All notable changes to `bitmask` are recorded here. Versions are git tags; see
   `consolidate` and `unpack` work on raw values when called on the class and
   on `.array` when called on an instance, where the changing ones work in
   place and return `None`.
-- To `numpy`, a mask instance is the boolean array of flagged elements, for
-  indexing, `np.ma`, ufuncs and operators. `|` between two masks of the same
-  class combines their bits, and `|=` does so in place. Asking for an integer
-  type gives the bit values.
+- `|`, `&`, `^` and `~` between masks of the same class work on the bits and
+  return a mask of that class, and their in-place forms write into the
+  existing array. `~` inverts only the declared bits. These operators and
+  `==` refuse masks of another class, boolean arrays and raw integers.
+  `np.bitwise_or.reduce`, `accumulate` and `outer` also return masks.
+- Every other `numpy` function treats a mask instance as its integer array. A
+  mask has no conversion to an array without a type, so `data[mask]` raises;
+  use `mask.flagged()` or `mask.array`.
 - Added `BitSelector`: `ImageBitMask.SATURATED` is a selector, not an integer,
   and `any_of`, `without`, `none_of`, `select`, `from_value` and `|` build
   them. `flag=` takes a name, a list or a selector; the `exclude` and

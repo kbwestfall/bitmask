@@ -2,9 +2,9 @@
 
 Named bit flags for integer masks. A subclass of `BitMask` declares what each
 bit means; the class interprets raw integer arrays, and an instance holds one,
-so that flags can be read and set by name. To `numpy`, an instance behaves as
-the boolean array of flagged elements, so it works wherever a boolean mask
-does. The bit definitions can be recorded in a FITS header and checked when a
+so that flags can be read and set by name. The bit operators work on the bits
+and keep the class; everywhere else, `numpy` treats an instance as its integer
+array. The bit definitions can be recorded in a FITS header and checked when a
 mask is read back, so that a stored mask is never reinterpreted under
 different definitions.
 
@@ -206,35 +206,72 @@ PixelBitMask(shape=(2, 3), dtype=uint8; 2 of 6 flagged; SATURATED: 1, COSMICRAY:
   work on `mask.array`. The ones that change values do so in place, at the
   elements `select` picks out (everywhere if omitted), and return `None`.
 
-To `numpy`, an instance is the boolean array of flagged elements, so it works
-wherever a boolean mask does:
+The bit operators `|`, `&`, `^` and `~` work on the bits, and return a mask of
+the same class. `~` inverts only the declared bits, leaving retired and
+undeclared bits as they are:
+
+```python
+>>> other = PixelBitMask(np.array([[1, 0, 0], [0, 0, 4]], dtype=np.uint8))
+>>> (mask | other).array
+array([[5, 0, 0],
+       [0, 0, 6]], dtype=uint8)
+>>> (mask & other).array
+array([[0, 0, 0],
+       [0, 0, 0]], dtype=uint8)
+>>> (~mask).array
+array([[3, 7, 7],
+       [7, 7, 5]], dtype=uint8)
+>>> np.bitwise_or.reduce(mask, axis=0).array
+array([4, 0, 2], dtype=uint8)
+>>> mask == other
+array([[False,  True,  True],
+       [ True,  True, False]])
+
+```
+
+- The operators, their in-place forms (`mask |= other`, which writes into
+  `mask.array`) and `==` take only masks of the same class. A mask of another
+  class, a boolean array or raw integers raise `BitMaskError`: use
+  `mask.flagged()` for the flagged elements as booleans, or wrap integers as
+  `PixelBitMask(values)`.
+- `reduce`, `accumulate` and `outer` work on the bits too:
+  `np.bitwise_or.reduce(mask, axis=0)` combines the bits along an axis into a
+  mask, and a reduction to a single value gives an integer. `at` raises, since
+  its values are raw integers.
+- `mask == other` compares the values element by element;
+  `mask.identical(other)` compares whole masks.
+- Every other `numpy` function treats a mask as its integer array, and
+  returns plain arrays: `np.logical_or(mask, other)`, `mask + 1` and
+  `np.count_nonzero(mask)` see the integers. So do `mask.dtype`, `mask.sum()`,
+  `mask.any()` and indexing one element.
+
+A mask has no conversion to an array without a type, so code must say which
+array it means:
 
 ```python
 >>> data = np.arange(6.).reshape(2, 3)
->>> data[mask]
+>>> data[mask.flagged()]
 array([0., 5.])
+>>> data[mask]
+Traceback (most recent call last):
+    ...
+bitmask.bitmask.BitMaskError: This PixelBitMask has no conversion to an array without a type.  Use mask.array for the integer values, or mask.flagged() for the flagged elements as booleans.
 >>> np.ma.array(data, mask=mask).sum()
 np.float64(10.0)
->>> ~mask
-array([[False,  True,  True],
-       [ True,  True, False]])
 >>> np.asarray(mask, dtype=np.uint16)
 array([[4, 0, 0],
        [0, 0, 2]], dtype=uint16)
 
 ```
 
-- Asking for an integer type gives the bit values; a cast that could lose
-  bits raises `BitMaskError`.
-- Indexing with a slice returns an instance holding a view; indexing one
-  element returns whether it's flagged. Its value is `mask.array[i, j]`.
-- `|` between two masks of the same class combines their bits and returns a
-  mask. Every other operator, and `&` and `^`, work on the boolean view and
-  return a boolean array.
+- Asked for booleans, as `np.ma.array` asks, a mask gives True wherever any
+  bit is set. Asking for an integer type gives the values; a cast that could
+  lose bits raises `BitMaskError`.
+- Indexing with a slice returns an instance holding a view.
 - Assigning integers (`mask[0] = other.array[0]`) copies them; assigning
   `True` or `False` raises, since it doesn't say which bit to set.
 - There's no `astype`: choose `mask.flagged().astype(...)` or
-  `mask.array.astype(...)`. `mask.identical(other)` compares whole masks.
+  `mask.array.astype(...)`.
 
 ### Retiring a bit
 

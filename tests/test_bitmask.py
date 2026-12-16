@@ -1165,37 +1165,6 @@ def test_bit_planes_work_as_boolean_arrays():
     )
 
 
-def test_mask_is_boolean_to_numpy():
-    """To numpy, a mask is the boolean array of flagged elements."""
-    mask = ExampleBitMask(np.array([0, 1, 4, 8], dtype=np.uint8))
-    expected = [False, True, False, True]
-    assert_array_equal(
-        np.asarray(mask), expected, err_msg="__array__ is not the flagged view"
-    )
-    assert np.asarray(mask).dtype == bool, "The default conversion is not boolean"
-    assert_array_equal(
-        np.asarray(mask, dtype=bool),
-        expected,
-        err_msg="dtype=bool is not the flagged view",
-    )
-    data = np.arange(4.0)
-    assert_array_equal(
-        data[mask], [1.0, 3.0], err_msg="A mask did not index as booleans"
-    )
-    assert np.ma.array(data, mask=mask).sum() == 2.0, (
-        "np.ma did not use the boolean view"
-    )
-    assert_array_equal(
-        np.logical_or(mask, [True, False, False, False]),
-        [True, True, False, True],
-        err_msg="A logical ufunc did not use the boolean view",
-    )
-    assert mask.dtype == bool, "A mask's dtype is not the boolean view's"
-    assert mask.any(), "any() did not use the boolean view"
-    assert mask.sum() == 2, "sum() did not count the flagged elements"
-    assert not mask.all(), "all() did not use the boolean view"
-
-
 def test_mask_gives_its_bits_for_an_integer_type():
     """An integer dtype gives the bit values; casts that lose bits raise."""
     mask = ExampleBitMask(np.array([0, 1, 4, 8], dtype=np.uint8))
@@ -1211,39 +1180,153 @@ def test_mask_gives_its_bits_for_an_integer_type():
     assert not hasattr(mask, "astype"), "A mask has an ambiguous astype"
 
 
-def test_mask_operators():
-    """
-    | between masks of one class combines bits; everything else is boolean.
+def test_mask_has_no_default_array():
+    """A mask converts only to a named type; dtype=bool means any bit set."""
+    mask = ExampleBitMask(np.array([0, 1, 4, 8], dtype=np.uint8))
+    with pytest.raises(BitMaskError, match="without a type"):
+        np.asarray(mask)
+    data = np.arange(4.0)
+    with pytest.raises(BitMaskError, match=r"mask\.flagged\(\)"):
+        data[mask]
+    expected = [False, True, True, True]
+    assert_array_equal(
+        np.asarray(mask, dtype=bool),
+        expected,
+        err_msg="dtype=bool is not True wherever a bit is set",
+    )
+    assert_array_equal(
+        np.ma.array(data, mask=mask).mask,
+        expected,
+        err_msg="np.ma did not mask wherever a bit is set",
+    )
+    with pytest.raises(ValueError, match="without a copy"):
+        np.asarray(mask, dtype=bool, copy=False)
+    assert_array_equal(
+        data[mask.flagged()], [1.0, 3.0], err_msg="flagged() did not index"
+    )
 
-    For |, the bits and the boolean view agree.  For & and ^ they do not, so
-    those work on the boolean view, as for boolean masks.
-    """
+
+def test_numpy_treats_a_mask_as_its_integers():
+    """Every ufunc and function but the bit operators sees the integer array."""
+    mask = ExampleBitMask(np.array([0, 1, 4, 8], dtype=np.uint8))
+    assert_array_equal(
+        np.logical_or(mask, [True, False, False, False]),
+        [True, True, True, True],
+        err_msg="logical_or did not treat the mask as integers",
+    )
+    added = mask + 1
+    assert type(added) is np.ndarray, "Arithmetic on a mask did not give an array"
+    assert_array_equal(added, [1, 2, 5, 9], err_msg="mask + 1 is not on the integers")
+    assert_array_equal(
+        mask < 4, [True, True, False, False], err_msg="< is not on the integers"
+    )
+    assert np.count_nonzero(mask) == 3, "count_nonzero did not see the integers"
+    assert_array_equal(
+        np.concatenate([mask, mask]),
+        [0, 1, 4, 8, 0, 1, 4, 8],
+        err_msg="concatenate did not see the integers",
+    )
+    assert np.sum(mask) == 13, "np.sum did not add the integers"
+    assert mask.dtype == np.uint8, "A mask's dtype is not its array's"
+    assert mask.any(), "any() did not test the integers"
+    assert not mask.all(), "all() did not test the integers"
+    assert mask.sum() == 13, "sum() did not add the integers"
+    assert bool(ExampleBitMask(np.array([4], dtype=np.uint8))), (
+        "bool() did not test the integer, retired bit included"
+    )
+    with pytest.raises(BitMaskError, match="Only the bit operators"):
+        mask += 1
+    assert_array_equal(mask.array, [0, 1, 4, 8], err_msg="A refused += changed it")
+
+
+def test_mask_bit_operators():
+    """|, &, ^ and ~ work on the bits and return a mask of the same class."""
+    a = ExampleBitMask(np.array([1, 2, 0, 4], dtype=np.uint8))
+    b = ExampleBitMask(np.array([2, 2, 8, 0], dtype=np.uint8))
+    for result, expected, name in [
+        (a | b, [3, 2, 8, 4], "|"),
+        (a & b, [0, 2, 0, 0], "&"),
+        (a ^ b, [3, 0, 8, 4], "^"),
+        (np.bitwise_and(a, b), [0, 2, 0, 0], "np.bitwise_and"),
+    ]:
+        assert type(result) is ExampleBitMask, f"{name} did not give a mask"
+        assert_array_equal(
+            result.array, expected, err_msg=f"{name} did not work on the bits"
+        )
+    # NODATA, CR and LOWSNR are 1, 2 and 8.  OLDFLAG (4) is retired and 16 is
+    # undeclared, so ~ leaves both as they are.
+    inverted = ~ExampleBitMask(np.array([1, 2, 0, 4, 16], dtype=np.uint8))
+    assert type(inverted) is ExampleBitMask, "~ did not give a mask"
+    assert_array_equal(
+        inverted.array,
+        [10, 9, 11, 15, 27],
+        err_msg="~ did not toggle only the declared, active bits",
+    )
+    wide = ExampleBitMask(np.array([0, 0, 0, 0], dtype=np.uint16))
+    assert (a | wide).array.dtype == np.uint16, "| did not give the wider type"
+    with pytest.raises(BitMaskError, match="no common integer type"):
+        ExampleBitMask(np.zeros(1, dtype=np.uint64)) | ExampleBitMask(
+            np.zeros(1, dtype=np.int64)
+        )
+
+
+@pytest.mark.parametrize(
+    "combine",
+    [
+        lambda x, y: x | y,
+        lambda x, y: x & y,
+        lambda x, y: x ^ y,
+        lambda x, y: y | x,
+        lambda x, y: x == y,
+        lambda x, y: x != y,
+    ],
+    ids=["or", "and", "xor", "reflected-or", "eq", "ne"],
+)
+@pytest.mark.parametrize(
+    ("other", "match"),
+    [
+        (OtherBitMask(np.array([1, 0, 0], dtype=np.uint8)), "different definitions"),
+        (np.array([True, False, True]), "not an array of bool"),
+        (np.array([1, 0, 2], dtype=np.uint8), "not an array of uint8"),
+        (24, "not the raw value 24"),
+    ],
+    ids=["other-class", "boolean", "integers", "python-int"],
+)
+def test_mask_operators_refuse_other_operands(combine, other, match):
+    """Bit operators and == take only masks of the same class."""
+    mask = ExampleBitMask(np.array([1, 2, 0], dtype=np.uint8))
+    with pytest.raises(BitMaskError, match=match):
+        combine(mask, other)
+
+
+def test_mask_operators_refuse_planes_and_selectors():
+    """A bit plane is boolean and a selector is not data, so both are refused."""
+    mask = ExampleBitMask(np.array([1, 2, 0], dtype=np.uint8))
+    with pytest.raises(BitMaskError, match="BitPlane"):
+        mask | mask.CR
+    with pytest.raises(BitMaskError, match="BitPlane"):
+        mask.CR | mask
+    with pytest.raises(TypeError, match="BitSelector"):
+        _ = mask == ExampleBitMask.CR
+    with pytest.raises(TypeError, match="BitSelector"):
+        mask | ExampleBitMask.CR
+
+
+def test_mask_equality():
+    """== and != compare values element by element; identical() whole masks."""
     a = ExampleBitMask(np.array([1, 2, 0], dtype=np.uint8))
-    b = ExampleBitMask(np.array([2, 2, 0], dtype=np.uint8))
-    combined = a | b
-    assert isinstance(combined, ExampleBitMask), "| of two masks is not a mask"
-    assert_array_equal(combined.array, [3, 2, 0], err_msg="| did not combine the bits")
+    b = ExampleBitMask(np.array([1, 3, 0], dtype=np.uint8))
     assert_array_equal(
-        a & b, [True, True, False], err_msg="& is not on the boolean view"
+        a == b, [True, False, True], err_msg="== did not compare the values"
     )
     assert_array_equal(
-        a ^ b, [False, False, False], err_msg="^ is not on the boolean view"
+        a != b, [False, True, False], err_msg="!= did not compare the values"
     )
-    assert_array_equal(~a, [False, False, True], err_msg="~ is not the inverted view")
-    assert_array_equal(
-        a | np.array([False, False, True]),
-        [True, True, True],
-        err_msg="| with a boolean array did not give a boolean",
-    )
-    assert_array_equal(
-        a == b, [True, True, True], err_msg="== is not element by element"
-    )
-    with pytest.raises(BitMaskError, match="different definitions"):
-        a | OtherBitMask(np.array([1, 0, 0], dtype=np.uint8))
+    assert not a.identical(b), "identical() did not compare whole masks"
 
 
-def test_mask_in_place_or():
-    """mask |= mask combines bits in place; other in-place operators raise."""
+def test_mask_in_place_operators():
+    """|=, &=, ^= and np.invert(out=) write into the same array."""
     a = ExampleBitMask(np.array([1, 2, 0], dtype=np.uint8))
     array = a.array
     same = a
@@ -1251,26 +1334,89 @@ def test_mask_in_place_or():
     assert same is a, "|= did not keep the same mask"
     assert same.array is array, "|= did not work in the same array"
     assert_array_equal(array, [3, 6, 0], err_msg="|= did not combine the bits")
+    a &= ExampleBitMask(np.array([1, 6, 0], dtype=np.uint8))
+    assert_array_equal(array, [1, 6, 0], err_msg="&= did not work on the bits")
+    a ^= ExampleBitMask(np.array([1, 2, 0], dtype=np.uint8))
+    assert_array_equal(array, [0, 4, 0], err_msg="^= did not work on the bits")
+    np.invert(a, out=a)
+    assert_array_equal(array, [11, 15, 11], err_msg="invert(out=) went wrong")
+    assert a.array is array, "The in-place operators replaced the array"
     with pytest.raises(BitMaskError, match="lose bits"):
         a |= ExampleBitMask(np.array([1, 0, 0], dtype=np.uint16))
     with pytest.raises(BitMaskError, match="different definitions"):
-        a |= OtherBitMask(np.array([1, 0, 0], dtype=np.uint8))
-    with pytest.raises(BitMaskError, match="boolean result of bitwise_and"):
-        a &= ExampleBitMask(np.array([1, 0, 0], dtype=np.uint8))
-    with pytest.raises(BitMaskError, match="boolean result of bitwise_or"):
-        a |= np.array([True, False, False])
-    assert_array_equal(array, [3, 6, 0], err_msg="A refused |= changed the bits")
+        a &= OtherBitMask(np.array([1, 0, 0], dtype=np.uint8))
+    with pytest.raises(BitMaskError, match="not an array of bool"):
+        a ^= np.array([True, False, False])
+    with pytest.raises(BitMaskError, match="written into a ExampleBitMask"):
+        np.bitwise_or(a, a, out=np.zeros(3, dtype=np.uint8))
+    assert_array_equal(array, [11, 15, 11], err_msg="A refused operator changed it")
+
+
+def test_mask_reduce_accumulate_and_outer():
+    """
+    reduce, accumulate and outer work on the bits; arrays come back as masks.
+
+    A reduction to a single value gives a plain integer, as indexing one
+    element does.
+    """
+    cube = ExampleBitMask(np.array([[1, 0, 2], [8, 0, 2]], dtype=np.uint8))
+    combined = np.bitwise_or.reduce(cube, axis=0)
+    assert type(combined) is ExampleBitMask, "reduce did not give a mask"
+    assert_array_equal(combined.array, [9, 0, 2], err_msg="or.reduce is wrong")
+    assert_array_equal(
+        np.bitwise_and.reduce(cube, axis=0).array,
+        [0, 0, 2],
+        err_msg="and.reduce is wrong",
+    )
+    total = np.bitwise_or.reduce(cube, axis=None)
+    assert isinstance(total, np.uint8), "A full reduction is not a numpy integer"
+    assert total == 11, "A full reduction did not combine every bit"
+    assert_array_equal(
+        np.bitwise_xor.accumulate(cube, axis=0).array,
+        [[1, 0, 2], [9, 0, 0]],
+        err_msg="xor.accumulate is wrong",
+    )
+    row = ExampleBitMask(np.array([1, 2], dtype=np.uint8))
+    outer = np.bitwise_or.outer(row, row)
+    assert type(outer) is ExampleBitMask, "outer did not give a mask"
+    assert_array_equal(outer.array, [[1, 3], [3, 2]], err_msg="or.outer is wrong")
+    target = ExampleBitMask(np.zeros(3, dtype=np.uint8))
+    assert np.bitwise_or.reduce(cube, axis=0, out=target) is target, (
+        "reduce with out= did not return the target"
+    )
+    assert_array_equal(target.array, [9, 0, 2], err_msg="reduce did not fill out=")
+    wide = np.bitwise_or.reduce(cube, axis=0, dtype=np.uint16)
+    assert wide.array.dtype == np.uint16, "reduce did not use a wider dtype"
+
+
+def test_mask_ufunc_methods_refused():
+    """at, initial=, a narrowing dtype and other operands are refused."""
+    mask = ExampleBitMask(np.array([1, 2, 0], dtype=np.uint8))
+    with pytest.raises(BitMaskError, match="raw integers"):
+        np.bitwise_or.at(mask, [0], 2)
+    with pytest.raises(BitMaskError, match="initial= is a raw value"):
+        np.bitwise_or.reduce(mask, initial=0)
+    with pytest.raises(BitMaskError, match="without losing bits"):
+        np.bitwise_or.reduce(
+            ExampleBitMask(np.array([1], dtype=np.uint16)), dtype=np.uint8
+        )
+    with pytest.raises(BitMaskError, match="different definitions"):
+        np.bitwise_or.outer(mask, OtherBitMask(np.array([1], dtype=np.uint8)))
+    with pytest.raises(BitMaskError, match="not an array of uint8"):
+        np.bitwise_or.outer(mask, np.array([1], dtype=np.uint8))
+    assert_array_equal(mask.array, [1, 2, 0], err_msg="A refused method changed it")
 
 
 def test_mask_indexing():
-    """Slices give a mask holding a view; one element gives a numpy bool."""
+    """Slices give a mask holding a view; one element gives its integer."""
     mask = ExampleBitMask(np.array([[0, 2], [1, 0]], dtype=np.uint8))
     row = mask[0]
     assert isinstance(row, ExampleBitMask), "A slice is not a mask"
     assert np.shares_memory(row.array, mask.array), "A slice copied its values"
-    assert mask[0, 1] is np.True_, "One element did not give whether it is flagged"
-    assert mask[0, 0] is np.False_, "An unflagged element gave True"
-    assert [bool(x) for x in mask[1]] == [True, False], "Iterating a mask went wrong"
+    element = mask[0, 1]
+    assert isinstance(element, np.uint8), "One element is not a numpy integer"
+    assert element == 2, "One element did not give its value"
+    assert [int(x) for x in mask[1]] == [1, 0], "Iterating a mask went wrong"
 
 
 def test_mask_assignment():
