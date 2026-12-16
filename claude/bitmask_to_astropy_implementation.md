@@ -15,7 +15,7 @@ other path is relative to the top of the repository, where commands are run.
 | 0. Astropy's conventions and dependency floors | Done; committed through `070fdc1` |
 | 1. Correctness, robustness, the mask instance and selectors | Done; committed as `1eb7505` and `0614a38`; CI passes on GitHub |
 | 2. Definitions and output | Done; committed as `8a9b845`; CI passes on GitHub |
-| 3. Replacing astropy's functions | Done; not yet committed |
+| 3. Replacing astropy's functions | Done; committed as `141339c`; CI passes on GitHub |
 | 4. Documentation | Not started |
 | 5. The astropy branch | Not started |
 | 6. The APE | Not started |
