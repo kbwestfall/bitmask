@@ -4,7 +4,9 @@
 was itself adapted from PypeIt (BSD-3). `claude/bitmask_development.md` describes the module as
 it stands, the defects to fix, and the decisions that remain open.
 
-These conventions combine the agent notes of PypeIt, `pipnick` and `dc3`.
+These conventions combine the agent notes of PypeIt, `pipnick` and `dc3`. The code follows
+astropy's style, so that `src/bitmask/bitmask.py` can move into `astropy.nddata`;
+`claude/bitmask_to_astropy_plan.md` is the plan for that move.
 
 ## Working with the user
 
@@ -67,9 +69,10 @@ uv manages this project's packaging and environment.
   | Task | Command |
   |---|---|
   | Run the tests | `uv run pytest` |
-  | Check the line lengths | `uv run ruff check` |
+  | Format the code | `uv run ruff format` |
+  | Lint the code | `uv run ruff check` |
   | Run Python | `uv run python ...` |
-  | Add or remove a dependency | `uv add <pkg>`, `uv remove <pkg>` (dev tools: `--dev`; FITS support: `--optional fits`) |
+  | Add or remove a dependency | `uv add <pkg>`, `uv remove <pkg>` (dev tools: `--dev`) |
   | Sync `.venv` with `uv.lock` explicitly | `uv sync` |
   | Build the sdist and wheel | `uv build` |
 
@@ -79,17 +82,25 @@ uv manages this project's packaging and environment.
 - **`uv sync` is exact; `uv run` is not.** `uv sync` removes anything not in the selected
   groups and extras, while `uv run` only adds what is missing. By default both install the
   `dev` group but no extras.
-- **`astropy` is in two places, deliberately:** in the `fits` extra, for users, and in the
-  `dev` group, so that the FITS code and its tests always have it during development. Keep the
-  two lower bounds the same.
+- **Test the dependency floors** with the lowest versions that `pyproject.toml` allows, in a
+  throwaway environment, on Python 3.12 (numpy 2.0 has no wheels for 3.13):
+
+  ```
+  UV_PROJECT_ENVIRONMENT=<scratch dir> uv run --python 3.12 --resolution lowest-direct pytest
+  git checkout -- uv.lock
+  ```
+
+  The run rewrites `uv.lock` to the lowest versions, so restore it afterward.
+  `UV_PROJECT_ENVIRONMENT` is set for this one command only, so that `.venv` isn't
+  downgraded.
 
 - `.python-version` pins the development interpreter (3.13) to a Homebrew Python. Don't let uv
   download its own Python builds: pass `--no-python-downloads`, or set
   `UV_PYTHON_DOWNLOADS=never`.
-- `requires-python` in `pyproject.toml` (`>=3.11`) is the range of Python versions the package
-  supports. It is separate from the pin.
-- `numpy` is required. `astropy` is optional (the `fits` extra) and is needed only for the
-  FITS header methods.
+- `requires-python` in `pyproject.toml` (`>=3.12`) is the range of Python versions the package
+  supports. It is separate from the pin. It follows astropy `main`, as does the `numpy` floor
+  (2.0).
+- `numpy` and `astropy` are both required. There are no extras.
 
 ### Distribution
 
@@ -122,43 +133,19 @@ Code ported from `dc3` is brought into line with these conventions as it is move
 
 ### Formatting
 
-- **Lines are at most 99 characters; docstring and comment lines at most 79.**
-  `uv run ruff check` enforces both. It is configured in `pyproject.toml` to check line lengths (`E501`
-  for code, `W505` for docstrings and comments) and nothing else, plus the syntax errors it
-  always reports. Run it before handing back any change.
-- **Anything that wraps onto multiple lines** (a signature, a call, an `if` condition, a
-  collection literal) puts its contents on the line *below* the opening construct, indented,
-  with the closing bracket (and any trailing colon) alone on a line aligned with the line that
-  opened it:
-
-  ```python
-  def flagged(
-      cls, value, flag=None, exclude=None, and_not=None
-  ):
-
-  bits = cls.flagged_bits(
-      value, flag=flag, exclude=exclude
-  )
-
-  if (
-      len(prefix) + len(str(nbits - 1)) > 8 and not allow_hierarch
-  ):
-  ```
-
-  Pack as many arguments or elements onto each line as fit within the line limit; don't put
-  one on each line. Implicitly concatenated strings continue on the following lines, aligned
-  under the first string. Don't add a trailing comma after the last element:
-
-  ```python
-  raise BitMaskError(
-      f'{cls.__name__} declares {nbits} bits; at most 64 fit in an integer.  Remove or '
-      'combine bits.'
-  )
-  ```
-- **Don't reformat code with `black`, `ruff format`** or a similar tool, and don't use
-  `ruff check --fix`. Formatting changes are limited to
-  line breaks and indentation. Keep the existing spacing and literals, for example compact
-  slices like `[:,i]` (no space after the comma) and floats like `3.` (not `3.0`).
+- **The code follows astropy's style, and `ruff` applies it.** The configuration is copied
+  from astropy: `pyproject.toml` has its `ruff format` settings (88 columns, double quotes)
+  and its rule set, and `.ruff.toml` its exclusions. Run `uv run ruff format` and
+  `uv run ruff check` before handing back any change; both must be clean. `ruff check --fix`
+  is fine (the pre-commit hook runs it), but review what it changes, and don't use
+  `--unsafe-fixes` without looking at each fix.
+- **`ruff format` decides layout,** so don't hand-format code against it. It doesn't wrap
+  strings, docstrings or comments, and astropy turns off the line-length check (`E501`), so
+  wrap those by hand to fit within 88 columns.
+- **`ruff format` skips Markdown files** (`*.md`), so the examples in documents stay as
+  written.
+- `.pre-commit-config.yaml` runs the same `ruff` hooks as astropy. `pre-commit` isn't a
+  dependency; install it separately to use the hooks.
 
 ### Logic and numerics
 
@@ -177,7 +164,7 @@ Code ported from `dc3` is brought into line with these conventions as it is move
   `None if x is None else f(x)`, not `f(x) if x is not None else None`.
 - **Pass optional arguments by keyword.** When a call sets a parameter that has a default in
   the function definition, pass it as `name=value` wherever it falls in the signature, for
-  example `np.sort(arr, kind='stable')` and not `np.sort(arr, 'stable')`. Required arguments
+  example `np.sort(arr, kind="stable")` and not `np.sort(arr, "stable")`. Required arguments
   may be passed positionally.
 - **Use `pathlib`, not `os.path`,** for paths and file-system operations.
 - **Always sort directory listings.** The order of the files returned by `Path.glob`,
@@ -187,15 +174,15 @@ Code ported from `dc3` is brought into line with these conventions as it is move
 
 ### Structure and imports
 
-- **No nested function definitions.** A helper belongs at module level, private by a leading
-  underscore if it is not part of the interface. Pass it the values it needs explicitly. The
-  exception is test code, where a closure over the fixture under test is often the clearest
-  way to express a check.
+- **Prefer module-level helpers to nested function definitions.** A helper belongs at module
+  level, private by a leading underscore if it is not part of the interface, and is passed
+  the values it needs explicitly. This is a preference, not a rule: a nested function is fine
+  where it is clearly simpler, and in test code a closure over the fixture under test is often
+  the clearest way to express a check.
 - **Keep module-level globals to a minimum.** Don't define a global constant unless (1) it is
   used in many different functions, or (2) it is in test code. Otherwise compute the value
   where it is used and explain it in that function's docstring.
-- **Imports go at the top of the file.** The one exception is an optional dependency, which is
-  imported lazily inside the function that needs it: `astropy` in the FITS header methods.
+- **Imports go at the top of the file.**
 - **Never import private names into other modules.** A function, class or variable with a
   leading underscore is private to its module. Don't import it elsewhere, or call it as
   `module._name`. If another module needs it, make it public by removing the underscore, and
@@ -213,8 +200,7 @@ Code ported from `dc3` is brought into line with these conventions as it is move
 
 - Docstrings are **NumPy style**.
 - **The opening `"""` is alone on its line.** The docstring text starts on the next line.
-- **Docstring and comment text wraps at 79 characters**, which is stricter than the
-  99-character limit for code.
+  Astropy doesn't enforce either placement, so `ruff` leaves it alone.
 - **Any docstring containing a backslash is an r-string** (`r"""`), so that LaTeX in `:math:`
   roles reads as written rather than being double-escaped.
 - **References to objects in other packages take an explicit role**, such as
@@ -238,8 +224,14 @@ Code ported from `dc3` is brought into line with these conventions as it is move
   neither is installed with it. (This differs from PypeIt, `pipnick` and `dc3`, which keep
   their tests inside the package and their test data in `<pkg>/data/tests/`.)
 - Tests are plain module-level functions, not `TestX` classes with `setup_class`. Use
-  module-level constants or pytest fixtures for shared setup.
+  module-level constants or pytest fixtures for shared setup, and `pytest.mark.parametrize`
+  rather than a loop for cases that repeat.
+- **Write the tests in astropy's style,** so that `tests/test_bitmask.py` can be copied into
+  `astropy/nddata/tests/` with only its imports changed. Compare arrays with
+  `numpy.testing.assert_array_equal`, and give `pytest.raises` and `pytest.warns` a `match`.
+  Astropy runs its tests with warnings turned into errors, so the tests must also pass with
+  `uv run pytest -W error`.
 - **Every `assert` in a test carries a message describing the expected behavior.** A bare
   assertion reports only that a comparison failed. The message is what tells the next reader
-  what was supposed to happen.
+  what was supposed to happen. With `assert_array_equal`, pass the message as `err_msg`.
 - Tests are deterministic: every random-number generator uses a fixed seed.

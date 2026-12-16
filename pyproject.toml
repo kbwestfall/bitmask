@@ -1,21 +1,17 @@
 [project]
 name = "bitmask"
 dynamic = ["version"]
-description = "Add your description here"
+description = "General utility for generating, manipulating, and interpreting bit masks"
 readme = "README.md"
 authors = [
     { name = "Kyle Westfall", email = "westfall@ucolick.org" }
 ]
 license = "BSD-3-Clause"
 license-files = ["LICENSE.md", "licenses/*"]
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
-    "numpy>=2.4.6",
-]
-
-[project.optional-dependencies]
-fits = [
-    "astropy>=8.0.3",
+    "astropy>=6.1",
+    "numpy>=2.0",
 ]
 
 [build-system]
@@ -212,7 +208,6 @@ doctest_optionflags = "NORMALIZE_WHITESPACE ELLIPSIS"
 
 [dependency-groups]
 dev = [
-    "astropy>=8.0.3",
     "pytest>=9.2.0",
     "ruff>=0.17.7",
 ]

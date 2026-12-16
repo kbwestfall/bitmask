@@ -12,7 +12,7 @@ other path is relative to the top of the repository, where commands are run.
 
 | Phase | Status |
 |---|---|
-| 0. Astropy's conventions and dependency floors | In progress |
+| 0. Astropy's conventions and dependency floors | Done; items 2–6 awaiting commit |
 | 1. Correctness, robustness, the mask instance and selectors | Not started |
 | 2. Definitions and output | Not started |
 | 3. Replacing astropy's functions | Not started |
@@ -26,12 +26,12 @@ Started 2026-12-15, from commit `0f4c7cb`.
 
 | Item (plan §3) | Status |
 |---|---|
-| 1. Formatting and linting | Done; awaiting its own commit |
-| 2. One module | Not started |
-| 3. Dependencies | Not started |
-| 4. Tests | Not started |
-| 5. Licensing | Not started |
-| 6. `AGENTS.md` | Not started |
+| 1. Formatting and linting | Done; committed as `376e818` |
+| 2. One module | Done; awaiting commit |
+| 3. Dependencies | Done; awaiting commit |
+| 4. Tests | Done; awaiting commit |
+| 5. Licensing | Done; awaiting commit |
+| 6. `AGENTS.md` | Done; awaiting commit |
 | 7. Keeping things running | Ongoing |
 
 ### Item 1: formatting and linting
@@ -91,6 +91,125 @@ moves it: every docstring still opens with `"""` alone on its line.
   `v0.17.6`. `pre-commit` itself isn't added as a dependency (that would need agreement); the
   file only takes effect for someone who runs `pre-commit install`.
 
+### Item 2: one module
+
+**What was done.** `BitMaskError`, `BitMaskCodingError` and `BitMaskWarning` moved into
+`src/bitmask/bitmask.py`, after `RETIRED_BIT_PREFIX`, and joined its `__all__`.
+`src/bitmask/exceptions.py` is deleted (with `git rm`, so the deletion is staged), and
+`__init__.py` imports everything from `.bitmask`. The module's attribution note now also names
+`dc3/pkg/exceptions.py` and `pypeit/pkg/exceptions.py`, and `licenses/README.md` was updated
+to match.
+
+**Deviations, and why.**
+- **D7. Two tracebacks in `bitmask_vs_nddata.md` were edited.** The exceptions are now
+  `bitmask.bitmask.BitMaskError`, not `bitmask.exceptions.BitMaskError`, and doctest compares
+  the module path, so the document's doctests failed. The plan leaves the document as a
+  record until Phase 4, but its doctests are part of the verification, so only the module
+  path in those two lines changed.
+
+### Item 3: dependencies
+
+**What was done.**
+- `pyproject.toml`: `requires-python = ">=3.12"`, and `dependencies` are `astropy>=6.1` and
+  `numpy>=2.0`. The `fits` extra is gone, and astropy has left the `dev` group. `uv.lock` was
+  regenerated.
+- `from astropy.io import fits` is at the top of `bitmask.py`. `BitMask.to_header` no longer
+  catches `ImportError`, its docstrings no longer say that a new header needs astropy, and the
+  module docstring no longer calls astropy optional. The test of the missing-astropy message
+  (`test_to_header_without_astropy_says_how_to_install_it`) is removed with the behavior.
+- README: the `[fits]` install command and the note that FITS headers need the extra are
+  removed, and the requirements now read Python 3.12, numpy 2.0 and astropy 6.1.
+- `CHANGELOG.md`: the unreleased entry that made astropy optional was replaced, not
+  contradicted by a new one. Entries were also added for the module merge and for adopting
+  astropy's style (item 1).
+
+**The floors were tested.** With `--resolution lowest-direct` on Python 3.12, uv installed
+numpy 2.0.0 and astropy 6.1.0, and all the tests pass (also with `-W error`). Astropy 6.1 is
+the floor because it is the first release that supports numpy 2.0; 6.0 was built against
+numpy 1.
+
+**Deviations, and why.**
+- **D8. The floors are tested on Python 3.12, in a throwaway environment.** The plan's command
+  is `uv run --resolution lowest-direct pytest`. Run as written, it would use the pinned 3.13,
+  for which numpy 2.0.0 has no wheels (3.13 support arrived in numpy 2.1), and it would
+  downgrade `.venv`. It also rewrites `uv.lock` to the lowest versions. The command used is:
+
+  ```
+  UV_PROJECT_ENVIRONMENT=<scratch dir> uv run --python 3.12 --resolution lowest-direct pytest
+  ```
+
+  followed by restoring `uv.lock`. `AGENTS.md` now records this recipe (item 6).
+
+### Item 4: tests
+
+**What was done.** `tests/test_bitmask.py` was converted to astropy's style, testing the same
+API:
+- astropy's license comment opens the file;
+- array comparisons use `numpy.testing.assert_array_equal`, with the assert message passed as
+  `err_msg` (11 `np.array_equal` checks and 6 `np.all(value == n)` checks);
+- the loop over 1 to 64 bits in `test_minimum_dtype_holds_every_bit` is now a
+  `pytest.mark.parametrize`, which is why the count went from 110 tests to 236;
+- `pytest.raises(AttributeError)` has a `match`;
+- `ruff format` was rerun on the file.
+
+Astropy runs its tests with warnings turned into errors (`filterwarnings = ["error"]`), and
+the suite passes with `uv run pytest -W error`, on the current versions and at the floors.
+
+**Deviations, and why.**
+- **D9. The license comment points to `LICENSE.md`**, this repository's license file, rather
+  than astropy's `LICENSE.rst`. So in Phase 5 that line changes along with the import line,
+  which is one more line than the plan's "only the import line changed".
+- **D10. The `recwarn` checks stay.** Five tests check that nothing warned with
+  `assert len(recwarn.list) == 0`. Astropy has no single idiom for this: it mostly relies on
+  its global warnings-as-errors setting, and uses `recwarn` and
+  `warnings.simplefilter("error")` a handful of times each. Keeping `recwarn` keeps the
+  messages on the asserts that `AGENTS.md` requires.
+
+### Item 5: licensing
+
+**What was done.** `licenses/ASTROPY_LICENSE.md` is a copy of astropy's `LICENSE.rst`, and
+`licenses/README.md` says what came from astropy: so far only the `ruff` configuration in
+`pyproject.toml` and `.ruff.toml`, each of which says so in a comment. No astropy code has been
+adapted yet; that starts in Phase 3, and each module that adapts it gets its own attribution
+note. `license-files = ["LICENSE.md", "licenses/*"]` already ships the new file.
+
+### Item 6: `AGENTS.md`
+
+**What was done, as the plan describes:**
+- The formatting rules (99/79 columns, hand wrapping, quotes, no `ruff format`) are replaced
+  by astropy's style, applied with `ruff format` and `ruff check`.
+- The notes on the `fits` extra, on astropy being in two places, and on importing astropy
+  lazily are removed. The Python and numpy floors are updated.
+- "No nested functions" is now a preference, and the 79-column docstring limit is gone
+  (Q-B).
+- Everything else stays, including the `"""` on its own line, no NaN, explicit condition
+  checks, `None` first, keyword arguments, `pathlib`, sorted listings and assert messages.
+
+**Deviations, and why.**
+- **D11. `AGENTS.md` gained a few rules the plan doesn't list:**
+  - docstrings, comments and strings are wrapped by hand to 88 columns, because astropy
+    turns off `E501` and the formatter doesn't wrap them;
+  - `ruff check --fix` is allowed, but `--unsafe-fixes` only after looking at each fix;
+  - the Markdown exclusion (D1) and the pre-commit note (D6);
+  - the recipe for testing the floors (D8);
+  - astropy's test style: `assert_array_equal` with `err_msg`, `parametrize` rather than
+    loops, `match` on `raises` and `warns`, and passing with `-W error`.
+
+  Each of these records a Phase 0 decision, so that later phases follow it.
+
+### Verification at the end of Phase 0
+
+- `uv run ruff check`: all checks pass. `uv run ruff format --check`: 8 files already
+  formatted.
+- `uv run pytest`: 236 passed, including the README doctests; also with `-W error`.
+- The doctests of `bitmask_vs_nddata.md`: 1 passed.
+- All five `bitmask_vs_nddata/` scripts run.
+- The floors (D8): 236 passed with numpy 2.0.0 and astropy 6.1.0 on Python 3.12, with
+  `-W error`.
+
+**Left open.** `pyproject.toml` still has the placeholder `description = "Add your
+description here"`. The plan doesn't mention it; it should be filled in before the first tag.
+
 ## Deviations from the plan
 
 | # | Phase | Item | Deviation | Status |
@@ -101,3 +220,8 @@ moves it: every docstring still opens with `"""` alone on its line.
 | D4 | 0 | 1 | `# noqa: PLR0911` on `minimum_dtype`, until Phase 1 | Temporary |
 | D5 | 0 | 1 | Lint fixes share the reformat's change | Done |
 | D6 | 0 | 1 | Pre-commit uses ruff `v0.17.7`; `pre-commit` isn't a dependency | Done |
+| D7 | 0 | 2 | Module path in two tracebacks in `bitmask_vs_nddata.md` updated | Done |
+| D8 | 0 | 3 | Floors tested on Python 3.12 in a throwaway environment | Done |
+| D9 | 0 | 4 | Test license comment points to `LICENSE.md`; changes in Phase 5 | Phase 5 |
+| D10 | 0 | 4 | `recwarn` checks kept for "no warning" tests | Done |
+| D11 | 0 | 6 | `AGENTS.md` records the Phase 0 decisions beyond the plan's list | Done |

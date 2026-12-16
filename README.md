@@ -18,18 +18,13 @@ Install the package directly from GitHub with pip:
 pip install "git+https://github.com/OWNER/bitmask.git"
 ```
 
-To include the optional FITS header support, which requires `astropy`:
-
-```
-pip install "bitmask[fits] @ git+https://github.com/OWNER/bitmask.git"
-```
-
 To install a specific release, append its tag, for example
 `git+https://github.com/OWNER/bitmask.git@v0.1.0`.
 
 If you use uv, run `uv add "git+https://github.com/OWNER/bitmask.git"` instead.
 
-Requires Python 3.11 or later and `numpy`.
+Requires Python 3.12 or later, `numpy` 2.0 or later and `astropy` 6.1 or
+later.
 
 ## Usage
 
@@ -182,8 +177,6 @@ is still recorded in a header, so files written before the retirement still
 validate. The description is kept because those files may have the bit set.
 
 ### FITS headers
-
-This needs `astropy`, installed with the `fits` extra.
 
 `to_header()` records the bit definitions as one card per bit, plus a
 fingerprint:

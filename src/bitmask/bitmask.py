@@ -7,9 +7,10 @@ flags can be read and set by name.
 
 .. note::
 
-    Adapted from ``dc3/core/bitmask.py`` in ``dc3``, itself adapted from
-    ``pypeit/core/bitmask.py`` and ``pypeit/images/bitmaskarray.py`` in `PypeIt
-    <https://github.com/pypeit/PypeIt>`__ (BSD 3-Clause); see
+    Adapted from ``dc3/core/bitmask.py`` and ``dc3/pkg/exceptions.py`` in
+    ``dc3``, themselves adapted from ``pypeit/core/bitmask.py``,
+    ``pypeit/images/bitmaskarray.py`` and ``pypeit/pkg/exceptions.py`` in
+    `PypeIt <https://github.com/pypeit/PypeIt>`__ (BSD 3-Clause); see
     ``licenses/README.md``.
 
     Two things differ from PypeIt.  **Bits are declared as a class-level
@@ -62,9 +63,7 @@ FITS headers
 
 The header methods (:func:`BitMask.to_header`, :func:`BitMask.parse_header`,
 :func:`BitMask.validate_header`) work with an
-:class:`astropy.io.fits.Header`.  ``astropy`` is an optional dependency,
-installed with the ``fits`` extra, and is imported only when a new header has
-to be created.
+:class:`astropy.io.fits.Header`.
 
 :func:`BitMask.to_header` writes one card per bit, plus a fingerprint:
 
@@ -90,9 +89,16 @@ from typing import ClassVar
 
 import numpy as np
 
-from .exceptions import BitMaskCodingError, BitMaskError, BitMaskWarning
+from astropy.io import fits
 
-__all__ = ["RETIRED_BIT_PREFIX", "BitMask", "BitMaskArray"]
+__all__ = [
+    "RETIRED_BIT_PREFIX",
+    "BitMask",
+    "BitMaskArray",
+    "BitMaskCodingError",
+    "BitMaskError",
+    "BitMaskWarning",
+]
 
 
 RETIRED_BIT_PREFIX = "[RETIRED]"
@@ -102,6 +108,37 @@ Prefix marking a retired bit in its description.
 A retired bit keeps its position and its description, so that masks written
 before it was retired remain interpretable; see the module documentation.
 """
+
+
+class BitMaskError(Exception):
+    """
+    Raised for invalid bitmask definitions or flag operations.
+
+    This is also the base class of every exception the package raises.
+    """
+
+
+class BitMaskCodingError(BitMaskError):
+    """
+    Raised for a fault in how a mask class is written, not in how it is used.
+
+    This marks a condition that no input value can produce, such as a
+    :class:`~bitmask.BitMask` that declares too many bits or a
+    :class:`~bitmask.BitMaskArray` that declares no bitmask.  A user seeing it
+    has found a definition to fix, not a call to correct.
+    """
+
+
+class BitMaskWarning(UserWarning):
+    """
+    Issued when stored bit definitions may not mean what the class says.
+
+    For example, :func:`~bitmask.BitMask.validate_header` issues it when a
+    header's bit names and positions match the class but its fingerprint does
+    not, which means a description changed while its name stayed the same.
+    Turn it into an error with :func:`warnings.simplefilter` if that should
+    never pass.
+    """
 
 
 def _prefix_problem(prefix):
@@ -768,8 +805,7 @@ class BitMask:
         Parameters
         ----------
         hdr : :class:`astropy.io.fits.Header`, optional
-            Header to modify in place.  If None, a new header is created,
-            which requires ``astropy``.
+            Header to modify in place.  If None, a new header is created.
         prefix : str, optional
             Keyword prefix, overriding :attr:`prefix`.
 
@@ -780,27 +816,11 @@ class BitMask:
 
         Raises
         ------
-        ImportError
-            Raised if ``hdr`` is None and ``astropy`` is not installed.
         BitMaskError
             Raised if ``prefix`` is given and is not a valid prefix.
         """
         _prefix = cls._resolve_prefix(prefix)
-        if hdr is None:
-            # astropy is optional (the fits extra), so it is imported only
-            # when a header has to be created.
-            try:
-                from astropy.io import fits
-            except ImportError as e:
-                raise ImportError(
-                    f"{cls.__name__}.to_header needs astropy to create a FITS header, and "
-                    "astropy is not installed.  It is an optional dependency of bitmask: "
-                    'install it with the fits extra, e.g. pip install "bitmask[fits]", or '
-                    "pass an existing header as hdr."
-                ) from e
-            _hdr = fits.Header()
-        else:
-            _hdr = hdr
+        _hdr = fits.Header() if hdr is None else hdr
         for keyword, key in cls.to_dict(prefix=_prefix).items():
             _hdr[keyword] = (key, _fits_comment(keyword, key, cls.bits[key]))
         _hdr[f"{_prefix}H"] = (cls.fingerprint(), "Fingerprint of the bit definitions")
@@ -1086,8 +1106,7 @@ class BitMaskArray:
         Parameters
         ----------
         hdr : :class:`astropy.io.fits.Header`, optional
-            Header to modify in place.  If None, a new header is created,
-            which requires ``astropy``.
+            Header to modify in place.  If None, a new header is created.
         prefix : str, optional
             Keyword prefix, overriding the bitmask's own.
 

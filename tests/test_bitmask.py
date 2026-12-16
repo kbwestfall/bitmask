@@ -1,11 +1,11 @@
+# Licensed under a 3-clause BSD style license - see LICENSE.md
 """
 Tests for :class:`~bitmask.BitMask` and :class:`~bitmask.BitMaskArray`.
 """
 
-import sys
-
 import numpy as np
 import pytest
+from numpy.testing import assert_array_equal
 
 from astropy.io import fits
 from bitmask import (
@@ -185,7 +185,8 @@ def test_minimum_dtype_at_each_boundary(nbits, signed, unsigned):
 
 
 @pytest.mark.parametrize("asuint", [False, True])
-def test_minimum_dtype_holds_every_bit(asuint):
+@pytest.mark.parametrize("nbits", range(1, 65))
+def test_minimum_dtype_holds_every_bit(nbits, asuint):
     """
     For any number of bits, the minimum type can hold the highest one.
 
@@ -193,17 +194,16 @@ def test_minimum_dtype_holds_every_bit(asuint):
     highest bit in an array of the minimum type checks that it is wide
     enough.
     """
-    for nbits in range(1, 65):
 
-        class Sized(BitMask):
-            bits = {f"B{i}": f"Bit {i}" for i in range(nbits)}
+    class Sized(BitMask):
+        bits = {f"B{i}": f"Bit {i}" for i in range(nbits)}
 
-        value = np.zeros(1, dtype=Sized.minimum_dtype(asuint=asuint))
-        top = f"B{nbits - 1}"
-        value = Sized.turn_on(value, top)
-        assert Sized.flagged_bits(value[0]) == [top], (
-            f"With {nbits} bits, the highest bit did not survive in {value.dtype}"
-        )
+    value = np.zeros(1, dtype=Sized.minimum_dtype(asuint=asuint))
+    top = f"B{nbits - 1}"
+    value = Sized.turn_on(value, top)
+    assert Sized.flagged_bits(value[0]) == [top], (
+        f"With {nbits} bits, the highest bit did not survive in {value.dtype}"
+    )
 
 
 # ----------------------------------------------------------------------
@@ -213,36 +213,44 @@ def test_turn_on_off_and_toggle():
     """Bits can be set, cleared and inverted, preserving the dtype."""
     value = np.zeros(4, dtype=np.int16)
     value = ExampleBitMask.turn_on(value, "CR")
-    assert np.all(value == 2), "Setting bit 1 did not give a value of 2"
+    assert_array_equal(value, 2, err_msg="Setting bit 1 did not give a value of 2")
     assert value.dtype == np.int16, "Setting a bit changed the array dtype"
 
     value = ExampleBitMask.turn_on(value, ["NODATA", "LOWSNR"])
-    assert np.all(value == 1 + 2 + 8), (
-        "Setting several bits at once gave the wrong value"
+    assert_array_equal(
+        value, 1 + 2 + 8, err_msg="Setting several bits at once gave the wrong value"
     )
 
     value = ExampleBitMask.turn_off(value, "CR")
-    assert np.all(value == 1 + 8), "Clearing a bit gave the wrong value"
+    assert_array_equal(value, 1 + 8, err_msg="Clearing a bit gave the wrong value")
 
     value = ExampleBitMask.toggle(value, "CR")
-    assert np.all(value == 1 + 2 + 8), "Toggling an unset bit did not set it"
+    assert_array_equal(value, 1 + 2 + 8, err_msg="Toggling an unset bit did not set it")
 
 
 def test_flagged_variants():
     """flagged supports any-of, all-but, and and-not selections."""
     value = np.array([0, 1, 2, 3], dtype=np.int16)  # none, NODATA, CR, both
-    assert np.array_equal(ExampleBitMask.flagged(value), [False, True, True, True]), (
-        'Flagging with no bits named did not report "flagged at all"'
+    assert_array_equal(
+        ExampleBitMask.flagged(value),
+        [False, True, True, True],
+        err_msg='Flagging with no bits named did not report "flagged at all"',
     )
-    assert np.array_equal(
-        ExampleBitMask.flagged(value, flag="CR"), [False, False, True, True]
-    ), "Flagging a single bit gave the wrong result"
-    assert np.array_equal(
-        ExampleBitMask.flagged(value, exclude="NODATA"), [False, False, True, True]
-    ), "Excluding a bit did not remove it from those tested"
-    assert np.array_equal(
-        ExampleBitMask.flagged(value, and_not="CR"), [False, True, False, False]
-    ), "and_not did not suppress values carrying the excluded bit"
+    assert_array_equal(
+        ExampleBitMask.flagged(value, flag="CR"),
+        [False, False, True, True],
+        err_msg="Flagging a single bit gave the wrong result",
+    )
+    assert_array_equal(
+        ExampleBitMask.flagged(value, exclude="NODATA"),
+        [False, False, True, True],
+        err_msg="Excluding a bit did not remove it from those tested",
+    )
+    assert_array_equal(
+        ExampleBitMask.flagged(value, and_not="CR"),
+        [False, True, False, False],
+        err_msg="and_not did not suppress values carrying the excluded bit",
+    )
 
 
 def test_flagged_bits_and_unpack():
@@ -259,8 +267,8 @@ def test_flagged_bits_and_unpack():
     value = np.array([0, 1, 2], dtype=np.int16)
     unpacked = ExampleBitMask.unpack(value, flag=["NODATA", "CR"])
     assert len(unpacked) == 2, "unpack did not return one array per requested bit"
-    assert np.array_equal(unpacked[0], [False, True, False]), (
-        "First unpacked bit is wrong"
+    assert_array_equal(
+        unpacked[0], [False, True, False], err_msg="First unpacked bit is wrong"
     )
 
 
@@ -294,7 +302,7 @@ def test_bit_63_can_be_set_tested_and_cleared(asuint):
     assert not np.any(Full64BitMask.flagged(value, flag="B63")), (
         "Bit 63 was not cleared"
     )
-    assert np.all(value == 1), "Clearing bit 63 disturbed the other bits"
+    assert_array_equal(value, 1, err_msg="Clearing bit 63 disturbed the other bits")
 
     value = Full64BitMask.toggle(value, "B63")
     assert np.all(Full64BitMask.flagged(value, flag="B63")), (
@@ -306,8 +314,10 @@ def test_bit_63_through_a_mask_array():
     """The array wrapper can set and read bit 63 by name."""
     mask = Full64MaskArray((3,))
     mask.turn_on("B63", select=np.array([True, False, True]))
-    assert np.array_equal(mask.B63, [True, False, True]), (
-        "Bit 63 was not set exactly where selected"
+    assert_array_equal(
+        mask.B63,
+        [True, False, True],
+        err_msg="Bit 63 was not set exactly where selected",
     )
     assert mask.flagged_bits(0) == ["B63"], (
         "Bit 63 was not reported at a selected element"
@@ -349,8 +359,10 @@ def test_type_too_narrow_for_a_bit_is_rejected():
         TenBitMask.turn_on(value, "B9")
     with pytest.raises(BitMaskError, match="does not fit"):
         TenBitMask.flagged(value, flag="B9")
-    assert np.all(TenBitMask.turn_on(value, "B7") == 128), (
-        "A bit that does fit in the type should still be usable"
+    assert_array_equal(
+        TenBitMask.turn_on(value, "B7"),
+        128,
+        err_msg="A bit that does fit in the type should still be usable",
     )
 
 
@@ -364,9 +376,12 @@ def test_consolidate():
     """Several bits can be collapsed into one."""
     value = np.array([0, 1, 2, 0], dtype=np.int16)
     value = ExampleBitMask.consolidate(value, ["NODATA", "CR"], "LOWSNR")
-    assert np.array_equal(
-        ExampleBitMask.flagged(value, flag="LOWSNR"), [False, True, True, False]
-    ), "Consolidation did not set the target bit exactly where a source bit was set"
+    assert_array_equal(
+        ExampleBitMask.flagged(value, flag="LOWSNR"),
+        [False, True, True, False],
+        err_msg="Consolidation did not set the target bit exactly where a source bit "
+        "was set",
+    )
 
 
 # ----------------------------------------------------------------------
@@ -638,20 +653,6 @@ def test_validate_header_detects_missing_definitions():
         ExampleBitMask.validate_header(fits.Header())
 
 
-def test_to_header_without_astropy_says_how_to_install_it(monkeypatch):
-    """
-    Without astropy, creating a header names the extra that provides it.
-
-    astropy is optional, so a user without it should be told how to get it
-    rather than shown a bare ModuleNotFoundError.
-    """
-    # A None entry in sys.modules makes the import fail as if the package were
-    # absent.
-    monkeypatch.setitem(sys.modules, "astropy.io", None)
-    with pytest.raises(ImportError, match=r"bitmask\[fits\]"):
-        ExampleBitMask.to_header()
-
-
 def test_header_survives_a_file(tmp_path):
     """The definitions survive an actual FITS write and read."""
     f = tmp_path / "mask.fits"
@@ -661,8 +662,10 @@ def test_header_survives_a_file(tmp_path):
     with fits.open(f) as hdu:
         ExampleBitMask.validate_header(hdu[0].header)
         restored = ExampleMaskArray(hdu[0].data)
-        assert np.array_equal(restored.CR, mask.CR), (
-            "Mask values did not survive a round trip through a FITS file"
+        assert_array_equal(
+            restored.CR,
+            mask.CR,
+            err_msg="Mask values did not survive a round trip through a FITS file",
         )
 
 
@@ -673,8 +676,10 @@ def test_array_attribute_access():
     """A bit is readable by name as a boolean array."""
     mask = ExampleMaskArray((5,))
     mask.turn_on("CR", select=np.array([True, False, True, False, False]))
-    assert np.array_equal(mask.CR, [True, False, True, False, False]), (
-        "Attribute access did not return the boolean array for the named bit"
+    assert_array_equal(
+        mask.CR,
+        [True, False, True, False, False],
+        err_msg="Attribute access did not return the boolean array for the named bit",
     )
     assert not np.any(mask.NODATA), "An unset bit reported as set"
 
@@ -682,7 +687,7 @@ def test_array_attribute_access():
 def test_array_attribute_access_rejects_unknown_names():
     """An unknown attribute is an AttributeError, not a silent empty result."""
     mask = ExampleMaskArray((5,))
-    with pytest.raises(AttributeError):
+    with pytest.raises(AttributeError, match="NO_SUCH_BIT"):
         mask.NO_SUCH_BIT
 
 
@@ -709,8 +714,10 @@ def test_array_adopts_an_existing_array():
     """An existing integer array can be adopted, and must be integer."""
     values = np.array([0, 2, 3], dtype=np.int16)
     mask = ExampleMaskArray(values)
-    assert np.array_equal(mask.CR, [False, True, True]), (
-        "An adopted array was not interpreted with the declared bits"
+    assert_array_equal(
+        mask.CR,
+        [False, True, True],
+        err_msg="An adopted array was not interpreted with the declared bits",
     )
     with pytest.raises(BitMaskError, match="integer type"):
         ExampleMaskArray(np.zeros(3, dtype=float))

@@ -2,8 +2,14 @@
 Named bit flags for integer masks.
 """
 
-from .bitmask import RETIRED_BIT_PREFIX, BitMask, BitMaskArray
-from .exceptions import BitMaskCodingError, BitMaskError, BitMaskWarning
+from .bitmask import (
+    RETIRED_BIT_PREFIX,
+    BitMask,
+    BitMaskArray,
+    BitMaskCodingError,
+    BitMaskError,
+    BitMaskWarning,
+)
 from .version import version
 
 __version__ = version

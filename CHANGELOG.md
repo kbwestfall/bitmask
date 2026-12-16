@@ -9,8 +9,11 @@ All notable changes to `bitmask` are recorded here. Versions are git tags; see
   `dc3/core/bitmask.py`, with its tests.
 - Added the `BitMaskError` and `BitMaskCodingError` exceptions, replacing
   `DC3BitMaskError` and `DC3CodingError`.
-- Made `astropy` an optional dependency (the `fits` extra), needed only to
-  create a FITS header. Without it, `to_header` explains how to install it.
+- Requires Python 3.12, `numpy` 2.0 and `astropy` 6.1, or later. `astropy` is
+  a required dependency, and the `fits` extra is gone.
+- Moved the exceptions into the `bitmask.bitmask` module; `bitmask.exceptions`
+  no longer exists.
+- Adopted astropy's code style, checked by `ruff check` and `ruff format`.
 - Added the BSD 3-Clause license.
 - Added usage documentation to `README.md`, with its examples run as doctests.
 - Fixed: the limit of 64 bits is now checked when a `BitMask` subclass is
