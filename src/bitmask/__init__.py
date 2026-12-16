@@ -3,7 +3,7 @@ Named bit flags for integer masks.
 """
 
 from .bitmask import (
-    RETIRED_BIT_PREFIX,
+    Bit,
     BitMask,
     BitMaskCodingError,
     BitMaskError,
@@ -17,7 +17,7 @@ from .version import version
 __version__ = version
 
 __all__ = [
-    "RETIRED_BIT_PREFIX",
+    "Bit",
     "BitMask",
     "BitMaskCodingError",
     "BitMaskError",

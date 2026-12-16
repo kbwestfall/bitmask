@@ -65,3 +65,17 @@ All notable changes to `bitmask` are recorded here. Versions are git tags; see
   replaces `asuint`; signed types now include `int8`. New masks are unsigned.
 - A retired bit can be named to test or clear it, but not set.
 - Fixed: a 68-character bit name no longer makes `to_header` warn.
+- Bits are declared as a list of `Bit(name, position, description,
+  retired=False)` objects: `bits = [Bit('NODATA', 0, 'Pixel has no data'),
+  ...]`. Positions are always explicit, and may leave reserved gaps. After the
+  class is created, `bits` is a read-only mapping of name to `Bit`. The
+  dictionary-of-descriptions form is gone.
+- Bits are retired with `Bit(..., retired=True)`. `RETIRED_BIT_PREFIX` is
+  removed, and a description starting with `[RETIRED]` is ordinary text.
+- A retired bit now counts when reading: `flagged()` with no `flag`,
+  `any_of()`, `flagged_bits` and `unpack` include it.
+- A mask given values with undeclared bits issues a `BitMaskWarning`, and
+  `undeclared()` finds them.
+- Added `flagged(..., invert=True)`.
+- Added `info(format='table')`, which returns an `astropy.table.Table`.
+- Added `parse()`, which builds a selector from a string of bit names.

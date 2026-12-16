@@ -32,30 +32,43 @@ later.
 
 ### Declaring a mask
 
-Subclass `BitMask` and declare the bits as a mapping of name to description:
+Subclass `BitMask` and declare the bits as a list of `Bit` objects, each giving
+the bit's name, position and description:
 
 ```python
 >>> import numpy as np
->>> from bitmask import BitMask
+>>> from bitmask import Bit, BitMask
 >>> class PixelBitMask(BitMask):
 ...     prefix = 'PIXBIT'
-...     bits = {
-...         'NODATA': 'Pixel has no data',
-...         'SATURATED': 'Pixel is saturated',
-...         'COSMICRAY': 'Pixel is affected by a cosmic ray',
-...     }
+...     bits = [
+...         Bit('NODATA', 0, 'Pixel has no data'),
+...         Bit('SATURATED', 1, 'Pixel is saturated'),
+...         Bit('COSMICRAY', 2, 'Pixel is affected by a cosmic ray'),
+...     ]
 ...
 
 ```
 
-A bit's position is its position in the mapping: `NODATA` is bit 0, `SATURATED`
-bit 1 and `COSMICRAY` bit 2. A mask can have up to 64 bits; declaring more
-raises `BitMaskCodingError` when the class is defined.
+Positions run from 0 to 63, and are always given explicitly, so each line of
+the declaration records one bit of the datamodel, whatever the order of the
+list. A position no bit declares is reserved, for example to match an existing
+table with gaps. Two bits can't share a name or a position.
 
-> **Order is part of the datamodel.** Inserting a bit anywhere but the end
-> renumbers every later bit, and changes the meaning of every mask already
-> written. Add new bits at the end, and retire bits rather than removing them
-> (see below).
+> **Positions are part of the datamodel.** Changing a bit's position changes
+> the meaning of every mask already written. Give new bits new positions, and
+> retire bits rather than removing them (see below).
+
+When the class is created, the list becomes `PixelBitMask.bits`, a read-only
+mapping of name to `Bit`, in position order:
+
+```python
+>>> PixelBitMask.bits['SATURATED']
+Bit('SATURATED', 1, 'Pixel is saturated')
+
+```
+
+A subclass extends a mask with `bits = [*PixelBitMask.bits.values(),
+Bit(...)]`; one that declares no `bits` keeps its base's.
 
 Each bit becomes an attribute of the class, so a bit name must be a Python
 identifier of at most 68 characters, and can't be the name of a `BitMask`
@@ -82,6 +95,9 @@ subclass instead.
 ...
 
 ```
+
+`info(format='table')` returns the same as an `astropy.table.Table`, with
+the columns `bit`, `value`, `name`, `description` and `retired`.
 
 `minimum_dtype()` returns the smallest unsigned type that holds every bit;
 pass `signed=True` for a signed type, which keeps its sign bit free (so `int8`
@@ -115,10 +131,11 @@ array([False,  True])
 | Method | What it does |
 |---|---|
 | `turn_on(array, flag)`, `turn_off(array, flag)`, `toggle(array, flag)` | Set, clear or invert one bit or several. |
-| `flagged(array, flag=None)` | True where any of the selected bits is set. With no `flag`, tests every bit. |
+| `flagged(array, flag=None, invert=False)` | True where any of the selected bits is set, or where none is with `invert=True`. With no `flag`, tests every declared bit. |
 | `flagged_bits(value)` | The names of the bits set in a single value. |
 | `unpack(array, flag=None)` | One boolean array per bit. |
 | `consolidate(array, flag, consolidated_flag)` | Set one bit wherever any of `flag` is set. |
+| `undeclared(array)` | True where a bit is set that the class doesn't declare. |
 
 Naming a bit that isn't declared raises `BitMaskError`, and so does using a
 bit that doesn't fit in the values' integer type, such as bit 9 on a `uint8`
@@ -147,7 +164,7 @@ array([False,  True,  True,  True])
 The three words mean the same wherever they appear:
 
 - `any_of`: the bits tested, of which at least one must be set. With no
-  arguments, every bit.
+  arguments, every declared bit.
 - `without`: bits removed from those tested. An element with one of them set
   can still be selected for another bit.
 - `none_of`: bits that must not be set. An element with one of them set is
@@ -164,6 +181,18 @@ True
 {'any_of': ['SATURATED'], 'none_of': ['NODATA']}
 
 ```
+
+A configuration string of names joined by `,`, `+` or `|` gives a selector
+through `parse`:
+
+```python
+>>> B.parse('SATURATED, COSMICRAY')
+<PixelBitMask.SATURATED|COSMICRAY: 0b110>
+
+```
+
+`parse` accepts names only: `~` and integers raise `BitMaskError`. Use `select`
+for a selection with `without` or `none_of`.
 
 A selector is deliberately not an integer: comparing or combining it with raw
 values (`value == B.SATURATED`, `value & B.SATURATED`) raises `TypeError`,
@@ -275,19 +304,17 @@ array([[4, 0, 0],
 
 ### Retiring a bit
 
-A bit that is no longer used must keep its position. Retire it by prefixing
-its description with `RETIRED_BIT_PREFIX` (`'[RETIRED]'`), and keep the rest of
-the description:
+A bit that is no longer used must keep its position. Retire it with
+`retired=True`, keeping its description:
 
 ```python
->>> from bitmask import RETIRED_BIT_PREFIX
 >>> class RetiredBitMask(BitMask):
 ...     prefix = 'PIXBIT'
-...     bits = {
-...         'NODATA': 'Pixel has no data',
-...         'SATURATED': f'{RETIRED_BIT_PREFIX} Pixel is saturated',
-...         'COSMICRAY': 'Pixel is affected by a cosmic ray',
-...     }
+...     bits = [
+...         Bit('NODATA', 0, 'Pixel has no data'),
+...         Bit('SATURATED', 1, 'Pixel is saturated', retired=True),
+...         Bit('COSMICRAY', 2, 'Pixel is affected by a cosmic ray'),
+...     ]
 ...
 >>> RetiredBitMask.keys()
 ['NODATA', 'COSMICRAY']
@@ -295,14 +322,46 @@ the description:
 ['NODATA', 'SATURATED', 'COSMICRAY']
 >>> RetiredBitMask.bit('COSMICRAY')
 2
+>>> RetiredBitMask.flagged(np.array([0, 2]))
+array([False,  True])
 
 ```
 
-A retired bit still occupies its position, so `COSMICRAY` remains bit 2. It is
-left out of `keys()` and so of `flagged()` with no `flag`, and it can't be set:
-`turn_on`, `toggle` and assigning `True` raise `BitMaskError`. It can still be
-named to test or clear it, since older files may have it set. It is still
-recorded in a header, so files written before the retirement still validate.
+A retired bit still occupies its position, so `COSMICRAY` remains bit 2.
+
+- **Reading:** a retired bit counts like any other, since older files may
+  have it set. `flagged()` with no `flag` tests it, it can be named in any
+  selection, and `flagged_bits`, `unpack` and its attribute report it.
+- **Writing:** it can't be set. `turn_on`, `toggle` and assigning `True`
+  raise `BitMaskError`, so it never reaches a new file. It can be cleared.
+- `keys()` lists the bits that can be set, and `all_keys()` every declared
+  bit. A retired bit is still recorded in a header, so files written before
+  the retirement still validate.
+
+### Undeclared bits
+
+A mask given values with bits its class doesn't declare (a reserved position,
+or a bit beyond the last) warns once, saying how many values are affected and
+which bits:
+
+```python
+>>> import warnings
+>>> with warnings.catch_warnings(record=True) as caught:
+...     warnings.simplefilter('always')
+...     stray = PixelBitMask(np.array([1, 8, 0], dtype=np.uint8))
+>>> print(caught[0].message)
+1 of 3 values have bits set that PixelBitMask does not declare: [3].  flagged() and the other methods ignore them; undeclared() finds them.
+>>> stray.undeclared()
+array([False,  True, False])
+>>> stray.flagged()
+array([ True, False, False])
+
+```
+
+The check runs when a mask is made from an array, when `mask.array` is
+replaced, and on integers assigned with `mask[...] = ...`. Writing into
+`mask.array` directly isn't checked. After the warning, undeclared bits are
+ignored: `flagged()` tests only declared bits.
 
 ### FITS headers
 
@@ -324,7 +383,8 @@ PIXBITH = '63aad72ed2471d4d'   / Fingerprint of the bit definitions
 - **One card per bit:** the keyword is `prefix` plus the bit number, always two
   digits (`PIXBIT00` to `PIXBIT63`), so a bit's keyword never changes as bits
   are added. The value is the bit name, and the comment is the description,
-  truncated to fit the card if necessary.
+  truncated to fit the card if necessary. A retired bit's comment starts
+  with `[RETIRED]`, and a reserved position has no card.
 - **The fingerprint**, `{prefix}H`, is a short hash of every bit's name and
   description, returned by `fingerprint()`. Retiring a bit doesn't change it.
 
@@ -367,9 +427,11 @@ software that ignores the convention reads as floating-point values.
 
 - `BitMaskError`: an invalid flag, value or header. It is the base class of
   every exception the package raises.
-- `BitMaskCodingError`: a mask class declared incorrectly, such as one with
-  more than 64 bits, an invalid bit name or an invalid `prefix`.
-- `BitMaskWarning`: stored definitions that may not mean what the class says.
+- `BitMaskCodingError`: a mask class declared incorrectly, such as `bits` that
+  isn't a list of `Bit` objects, a position outside 0 to 63, two bits with the
+  same name or position, an invalid bit name or an invalid `prefix`.
+- `BitMaskWarning`: stored definitions that may not mean what the class says,
+  or values with bits the class doesn't declare.
   To treat it as an error, use
   `warnings.simplefilter('error', bitmask.BitMaskWarning)`.
 

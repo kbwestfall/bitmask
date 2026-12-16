@@ -13,7 +13,7 @@ from numpy.testing import assert_array_equal
 
 from astropy.io import fits
 from bitmask import (
-    RETIRED_BIT_PREFIX,
+    Bit,
     BitMask,
     BitMaskCodingError,
     BitMaskError,
@@ -27,49 +27,52 @@ class ExampleBitMask(BitMask):
     """A mask with a retired bit, to exercise the value-stability rule."""
 
     prefix = "EXBIT"
-    bits = {
-        "NODATA": "Pixel has no data",
-        "CR": "Pixel contaminated by a cosmic ray",
-        "OLDFLAG": f"{RETIRED_BIT_PREFIX} Pixel was rejected by a since-removed test",
-        "LOWSNR": "Pixel has low signal-to-noise",
-    }
+    bits = [
+        Bit("NODATA", 0, "Pixel has no data"),
+        Bit("CR", 1, "Pixel contaminated by a cosmic ray"),
+        Bit("OLDFLAG", 2, "Pixel was rejected by a since-removed test", retired=True),
+        Bit("LOWSNR", 3, "Pixel has low signal-to-noise"),
+    ]
 
 
 class OtherBitMask(BitMask):
     """A second definition, to check that definitions are not mixed."""
 
-    bits = {"NODATA": "Pixel has no data", "CR": "Pixel hit by a cosmic ray"}
+    bits = [
+        Bit("NODATA", 0, "Pixel has no data"),
+        Bit("CR", 1, "Pixel hit by a cosmic ray"),
+    ]
 
 
 class ImageBitMask(BitMask):
     """The seven-bit CCD mask of the comparison scripts."""
 
     prefix = "MASK"
-    bits = {
-        "NODATA": "Pixel has no data",
-        "BPM": "Pixel marked as bad by instrument team",
-        "MINCOUNTS": "Pixel below instrument minimum value",
-        "SATURATED": "Pixel is saturated",
-        "COSMICRAY": "Pixel is affected by a cosmic ray",
-        "NOTFINITE": "Pixel value is not finite",
-        "USER": "Pixel masked by user",
-    }
+    bits = [
+        Bit("NODATA", 0, "Pixel has no data"),
+        Bit("BPM", 1, "Pixel marked as bad by instrument team"),
+        Bit("MINCOUNTS", 2, "Pixel below instrument minimum value"),
+        Bit("SATURATED", 3, "Pixel is saturated"),
+        Bit("COSMICRAY", 4, "Pixel is affected by a cosmic ray"),
+        Bit("NOTFINITE", 5, "Pixel value is not finite"),
+        Bit("USER", 6, "Pixel masked by user"),
+    ]
 
 
 class Full64BitMask(BitMask):
     """A mask using all 64 bits, so that bit 63 is the sign bit of int64."""
 
     prefix = "F"
-    bits = {f"B{i}": f"Bit {i}" for i in range(64)}
+    bits = [Bit(f"B{i}", i, f"Bit {i}") for i in range(64)]
 
 
 # ----------------------------------------------------------------------
 # Declaration
 # ----------------------------------------------------------------------
-def test_bit_positions_follow_declaration_order():
-    """The bit position is the position in the declaration."""
-    assert ExampleBitMask.bit("NODATA") == 0, "First declared bit is not bit 0"
-    assert ExampleBitMask.bit("CR") == 1, "Second declared bit is not bit 1"
+def test_bit_positions_are_declared():
+    """Each bit's position is the one its Bit gives."""
+    assert ExampleBitMask.bit("NODATA") == 0, "NODATA is not bit 0"
+    assert ExampleBitMask.bit("CR") == 1, "CR is not bit 1"
     assert ExampleBitMask.bit("LOWSNR") == 3, (
         "A retired bit did not hold its position; the bits after it shifted"
     )
@@ -99,7 +102,7 @@ def test_retired_bits_are_excluded_but_hold_their_place():
 
 def test_retired_bit_can_be_read_and_cleared_but_not_set():
     """
-    A retired bit can be tested and cleared, but never set again.
+    A retired bit counts when reading, and can be cleared, but never set again.
 
     Files written before the retirement may have it set, so reading it must
     work; setting it would put it into a new file.
@@ -121,9 +124,19 @@ def test_retired_bit_can_be_read_and_cleared_but_not_set():
         ExampleBitMask.toggle(values, "OLDFLAG")
     assert_array_equal(
         ExampleBitMask.flagged(values),
-        [False, False, True],
-        err_msg="With no flag, a retired bit should not be tested (until Phase 2)",
+        [False, True, True],
+        err_msg="With no flag, a retired bit was not tested",
     )
+    assert ExampleBitMask.flagged_bits(np.uint8(5)) == ["NODATA", "OLDFLAG"], (
+        "flagged_bits did not report a retired bit"
+    )
+    assert len(ExampleBitMask.unpack(values)) == 4, "unpack left out a retired bit"
+    assert "OLDFLAG" in ExampleBitMask.any_of().to_dict()["any_of"], (
+        "any_of() with no bits left out a retired bit"
+    )
+    assert "OLDFLAG" not in ExampleBitMask.keys(), "keys() includes a retired bit"
+    with pytest.raises(BitMaskError, match="Retired"):
+        ExampleBitMask.turn_on(values, ExampleBitMask.any_of())
 
 
 def test_retired_bit_keeps_its_description():
@@ -133,13 +146,365 @@ def test_retired_bit_keeps_its_description():
     A mask written before the bit was retired still has it set, so reading that
     file requires knowing what the bit recorded.
     """
-    descr = ExampleBitMask.bits["OLDFLAG"]
-    assert descr.startswith(RETIRED_BIT_PREFIX), (
-        "Retirement is not marked in the description"
-    )
-    assert "since-removed test" in descr, (
+    bit = ExampleBitMask.bits["OLDFLAG"]
+    assert bit.retired, "The bit is not marked as retired"
+    assert "since-removed test" in bit.description, (
         "The original meaning of the bit was lost when it was retired"
     )
+
+
+class GappedBitMask(BitMask):
+    """A mask declared out of order, leaving positions 1, 3 and 5 reserved."""
+
+    prefix = "GAP"
+    bits = [
+        Bit("NODATA", 0, "Pixel has no data"),
+        Bit("COSMICRAY", 4, "Pixel is affected by a cosmic ray"),
+        Bit("OLDFLAG", 2, "Pixel failed a retired test", retired=True),
+        Bit("BLEED", 6, "Pixel is in a charge bleed"),
+    ]
+
+
+def test_bit_declaration():
+    """A Bit is immutable, compares by value, pickles and shows its arguments."""
+    bit = Bit("CR", 4, "Cosmic ray", retired=True)
+    assert repr(bit) == "Bit('CR', 4, 'Cosmic ray', retired=True)", (
+        "A Bit's repr does not show its arguments"
+    )
+    assert repr(Bit("CR", 4, "Cosmic ray")) == "Bit('CR', 4, 'Cosmic ray')", (
+        "A Bit's repr shows the default retired"
+    )
+    assert (bit.name, bit.position, bit.description, bit.retired) == (
+        "CR",
+        4,
+        "Cosmic ray",
+        True,
+    ), "A Bit did not keep its arguments"
+    assert bit == Bit(name="CR", position=4, description="Cosmic ray", retired=True), (
+        "Equal Bits differ, or keywords are not accepted"
+    )
+    assert bit != Bit("CR", 4, "Cosmic ray"), "Bits differing in retired are equal"
+    assert bit != Bit("COSMIC", 4, "Cosmic ray", retired=True), (
+        "Bits differing in name are equal"
+    )
+    assert hash(bit) == hash(Bit("CR", 4, "Cosmic ray", retired=True)), (
+        "Equal Bits hash differently"
+    )
+    assert pickle.loads(pickle.dumps(bit)) == bit, "A Bit did not pickle"
+    with pytest.raises(AttributeError):
+        bit.retired = False
+    with pytest.raises(TypeError):
+        Bit("CR", 4)
+
+
+@pytest.mark.parametrize(
+    ("args", "match"),
+    [
+        ((3, 0, "x"), "name must be a string"),
+        (("A", True, "x"), "position of 'A' must be an integer"),
+        (("A", 64, "x"), "from 0 to 63"),
+        (("A", -1, "x"), "from 0 to 63"),
+        (("A", 0, 3), "description of 'A' must be a string"),
+        (("A", 0, "x", 1), "retired must be True or False"),
+    ],
+)
+def test_bit_rejects_bad_arguments(args, match):
+    """A Bit checks the types of its arguments when it is made."""
+    with pytest.raises(BitMaskCodingError, match=match):
+        Bit(*args)
+
+
+def test_bit_leaves_name_checks_to_the_class():
+    """A Bit accepts any string as a name; the class checks it."""
+    bit = Bit("not a name", 0, "x")
+    with pytest.raises(BitMaskCodingError, match="identifier"):
+
+        class Bad(BitMask):
+            bits = [bit]
+
+
+def test_declared_positions():
+    """Positions may leave gaps, and bits are stored in position order."""
+    B = GappedBitMask
+    assert B.all_keys() == ["NODATA", "OLDFLAG", "COSMICRAY", "BLEED"], (
+        "Bits are not in position order"
+    )
+    assert [B.bit(key) for key in B.all_keys()] == [0, 2, 4, 6], (
+        "The declared positions were not used"
+    )
+    assert B.keys() == ["NODATA", "COSMICRAY", "BLEED"], "keys() is wrong"
+    assert B.max_value == 0b1010101, "max_value is not the declared bits"
+    assert B.nbits == 4, "nbits is not the number of declared bits"
+    assert B.bits["COSMICRAY"] == Bit(
+        "COSMICRAY", 4, "Pixel is affected by a cosmic ray"
+    ), "bits does not map names to their Bit"
+    assert list(B.bits) == B.all_keys(), "bits is not in position order"
+    assert_array_equal(
+        B.flagged(np.array([1, 2, 4, 64], dtype=np.uint8)),
+        [True, False, True, True],
+        err_msg="A reserved position was tested by flagged()",
+    )
+    with pytest.raises(BitMaskError, match=r"does not declare: \[1\]"):
+        B.from_value(2)
+
+
+def test_minimum_dtype_follows_the_highest_position():
+    """The type must reach the highest position, not just hold nbits bits."""
+
+    class Sparse(BitMask):
+        bits = [Bit("LOW", 0, "Low"), Bit("HIGH", 12, "High")]
+
+    assert Sparse.minimum_dtype() is np.uint16, "A bit at position 12 needs 16 bits"
+    assert Sparse.minimum_dtype(signed=True) is np.int16, (
+        "A bit at position 12 fits a signed 16-bit type"
+    )
+
+
+def test_duplicate_positions_are_rejected():
+    """Two bits cannot share a position."""
+    with pytest.raises(BitMaskCodingError, match=r"position \[3\]"):
+
+        class Clash(BitMask):
+            bits = [Bit("A", 3, "a"), Bit("B", 3, "b")]
+
+
+def test_duplicate_names_are_rejected():
+    """Two bits cannot share a name."""
+    with pytest.raises(BitMaskCodingError, match=r"named \['A'\]"):
+
+        class Clash(BitMask):
+            bits = [Bit("A", 0, "a"), Bit("A", 1, "b")]
+
+
+@pytest.mark.parametrize(
+    "bits",
+    [
+        {"A": "a"},
+        {"A": Bit("A", 0, "a")},
+        ["A"],
+        "A",
+        [Bit("A", 0, "a"), "B"],
+    ],
+    ids=["dict-of-str", "dict-of-bit", "list-of-str", "str", "mixed-list"],
+)
+def test_bits_must_be_a_list_of_bits(bits):
+    """bits is declared only as a list (or tuple) of Bit objects."""
+    with pytest.raises(BitMaskCodingError, match="must be a list of Bit objects"):
+        type("Wrong", (BitMask,), {"bits": bits})
+
+
+def test_bits_may_be_a_tuple():
+    """A tuple of Bit objects is accepted as well as a list."""
+    Tupled = type("Tupled", (BitMask,), {"bits": (Bit("A", 0, "a"),)})
+    assert Tupled.all_keys() == ["A"], "A tuple of Bits was not accepted"
+
+
+def test_extending_a_declaration():
+    """A subclass extends its base's bits; one that declares none keeps them."""
+
+    class Extended(GappedBitMask):
+        bits = [*GappedBitMask.bits.values(), Bit("HOT", 9, "Hot pixel")]
+
+    class WithMethod(ExampleBitMask):
+        def bad(self):
+            return self.flagged(flag="NODATA")
+
+    assert Extended.bit("HOT") == 9, "An extended class lost the new bit"
+    assert Extended.is_retired("OLDFLAG"), "Extending lost a retirement"
+    assert WithMethod.bits == ExampleBitMask.bits, (
+        "A subclass declaring no bits did not keep its base's"
+    )
+    assert WithMethod.CR.bitmask is WithMethod, (
+        "A subclass declaring no bits has no bit attributes of its own"
+    )
+
+
+def test_retired_prefix_is_plain_text():
+    """A description starting with [RETIRED] is ordinary text."""
+
+    class OldStyle(BitMask):
+        bits = [Bit("A", 0, "[RETIRED] Once a test")]
+
+    assert not OldStyle.is_retired("A"), "The old prefix still retires a bit"
+    assert OldStyle.keys() == ["A"], "The old prefix removed a bit from keys()"
+
+
+def test_header_with_gaps_and_retired_bits():
+    """A reserved position has no card; a retired bit's comment is marked."""
+    hdr = GappedBitMask.to_header()
+    assert [key for key in hdr if key != "GAPH"] == [
+        "GAP00",
+        "GAP02",
+        "GAP04",
+        "GAP06",
+    ], "The cards do not follow the declared positions"
+    assert hdr.comments["GAP02"].startswith("[RETIRED] "), (
+        "A retired bit's comment is not marked"
+    )
+    assert GappedBitMask.parse_header(hdr) == {
+        0: "NODATA",
+        2: "OLDFLAG",
+        4: "COSMICRAY",
+        6: "BLEED",
+    }, "parse_header did not read the positions"
+    GappedBitMask.validate_header(hdr)
+
+
+def test_undeclared_bits_warn_when_a_mask_is_given_an_array():
+    """The warning gives the number of values and the undeclared bits."""
+    raw = np.array([1, 2, 16, 32, 0], dtype=np.uint8)
+    with pytest.warns(BitMaskWarning, match=r"2 of 5 values .* declare: \[1, 5\]"):
+        mask = GappedBitMask(raw)
+    assert_array_equal(
+        mask.flagged(),
+        [True, False, True, False, False],
+        err_msg="flagged() did not ignore the undeclared bits",
+    )
+    assert_array_equal(
+        mask.undeclared(),
+        [False, True, False, True, False],
+        err_msg="undeclared() on an instance is wrong",
+    )
+    with pytest.warns(BitMaskWarning, match=r"1 of 1 values .* declare: \[3\]"):
+        mask.array = np.array([8], dtype=np.uint8)
+    mask.array = np.zeros(3, dtype=np.uint8)
+    with pytest.warns(BitMaskWarning, match=r"1 of 1 values .* declare: \[7\]"):
+        mask[1] = 128
+    assert mask.array[1] == 128, "Assigning values with undeclared bits failed"
+
+
+def test_undeclared_bits_in_a_signed_mask():
+    """In a signed mask the sign bit is undeclared unless it is declared."""
+    with pytest.warns(BitMaskWarning, match=r"declare: \[4, 5, 6, 7\]"):
+        ExampleBitMask(np.array([-1, 0], dtype=np.int8))
+
+
+def test_no_warning_without_undeclared_bits(recwarn):
+    """Clean values, and masks derived from a mask, are not checked again."""
+    mask = ExampleBitMask(np.array([1, 2, 4, 8], dtype=np.uint8))
+    with pytest.warns(BitMaskWarning):
+        stray = ExampleBitMask(np.array([16, 0, 0, 0], dtype=np.uint8))
+    recwarn.clear()
+    stray[1:]
+    stray.copy()
+    stray | mask
+    ~stray
+    ExampleBitMask(stray)
+    mask[0] = 2
+    assert len(recwarn.list) == 0, (
+        f"An unexpected warning: {[str(w.message) for w in recwarn.list]}"
+    )
+
+
+def test_undeclared_on_raw_values():
+    """The class form checks raw values, without a warning."""
+    assert_array_equal(
+        GappedBitMask.undeclared(np.array([0, 1, 2, 128], dtype=np.uint8)),
+        [False, False, True, True],
+        err_msg="undeclared() on raw values is wrong",
+    )
+    assert GappedBitMask.undeclared(8), "undeclared() on a Python int is wrong"
+    assert not GappedBitMask.undeclared(np.uint8(5)), (
+        "undeclared() reported a declared bit"
+    )
+
+
+def test_flagged_invert():
+    """invert=True gives where the selection is not met."""
+    values = np.array([0, 1, 2, 3], dtype=np.uint8)
+    B = ExampleBitMask
+    assert_array_equal(
+        B.flagged(values, flag="NODATA", invert=True),
+        [True, False, True, False],
+        err_msg="invert did not invert",
+    )
+    assert_array_equal(
+        B.flagged(values, flag=B.any_of(B.CR).none_of(B.NODATA), invert=True),
+        [True, True, False, True],
+        err_msg="invert with a none-of part is wrong",
+    )
+    assert B.flagged(1, flag="CR", invert=True), "invert on a scalar is wrong"
+    assert_array_equal(
+        B.flagged(values, flag=[], invert=True),
+        [True, True, True, True],
+        err_msg="invert of an empty selection is wrong",
+    )
+    mask = B(values)
+    assert_array_equal(
+        mask.flagged(invert=True),
+        [True, False, False, False],
+        err_msg="invert on an instance is wrong",
+    )
+
+
+def test_info_table():
+    """info(format='table') gives one row per declared bit."""
+    table = GappedBitMask.info(format="table")
+    assert table.colnames == ["bit", "value", "name", "description", "retired"], (
+        "The table has the wrong columns"
+    )
+    assert_array_equal(table["bit"], [0, 2, 4, 6], err_msg="Wrong bit column")
+    assert_array_equal(table["value"], [1, 4, 16, 64], err_msg="Wrong value column")
+    assert_array_equal(
+        table["retired"], [False, True, False, False], err_msg="Wrong retired column"
+    )
+    assert table["value"].dtype == np.uint64, "The value column is not uint64"
+    assert Full64BitMask.info(format="table")["value"][-1] == 2**63, (
+        "Bit 63's value did not fit"
+    )
+
+
+def test_info_long_marks_retired_bits(capsys):
+    """info() prints every bit and marks the retired ones."""
+    assert GappedBitMask.info() is None, "info() returned something"
+    printed = capsys.readouterr().out
+    assert "Bit: OLDFLAG = 2 (retired)" in printed, "A retired bit is not marked"
+    assert "Bit: BLEED = 6\n" in printed, "An active bit is marked"
+
+
+def test_info_rejects_unknown_format():
+    with pytest.raises(BitMaskError, match="Unknown format"):
+        GappedBitMask.info(format="short")
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "NODATA,COSMICRAY",
+        "NODATA + COSMICRAY",
+        " NODATA|COSMICRAY ",
+        "NODATA,COSMICRAY+NODATA",
+    ],
+)
+def test_parse(spec):
+    """parse() reads names joined by ',', '+' or '|'."""
+    B = GappedBitMask
+    assert B.parse(spec) == B.NODATA | B.COSMICRAY, f"parse({spec!r}) is wrong"
+
+
+@pytest.mark.parametrize(
+    ("spec", "match"),
+    [
+        ("~NODATA", "contains '~'"),
+        ("4,8", "integer 4"),
+        ("0x10", "integer 0x10"),
+        ("", "at least one bit"),
+        ("NODATA,,BLEED", "empty name"),
+        ("NODATA,HOT", "Unrecognized bits"),
+        (12, "string of names"),
+    ],
+)
+def test_parse_rejects(spec, match):
+    """parse() takes names only."""
+    with pytest.raises(BitMaskError, match=match):
+        GappedBitMask.parse(spec)
+
+
+@pytest.mark.parametrize("name", ["parse", "undeclared"])
+def test_new_methods_are_reserved_names(name):
+    """Phase 2's methods cannot be bit names."""
+    with pytest.raises(BitMaskCodingError, match=name):
+        type("Clash", (BitMask,), {"bits": [Bit(name, 0, "a bit")]})
 
 
 def test_unknown_bit_is_rejected():
@@ -151,11 +516,11 @@ def test_unknown_bit_is_rejected():
 
 
 def test_too_many_bits_fails_when_the_class_is_declared():
-    """More than 64 bits cannot fit in the mask value."""
-    with pytest.raises(BitMaskCodingError, match="at most 64"):
+    """More than 64 bits cannot fit: the 65th has no position left."""
+    with pytest.raises(BitMaskCodingError, match="from 0 to 63"):
 
         class TooMany(BitMask):
-            bits = {f"B{i}": f"Bit {i}" for i in range(65)}
+            bits = [Bit(f"B{i}", i, f"Bit {i}") for i in range(65)]
 
 
 def test_sixty_four_bits_are_allowed():
@@ -179,14 +544,18 @@ def test_invalid_bit_names_fail_when_the_class_is_declared(name):
     with pytest.raises(BitMaskCodingError, match="bit name"):
 
         class Invalid(BitMask):
-            bits = {declared: "A bit"}
+            bits = [Bit(declared, 0, "A bit")]
 
 
 def test_bit_names_may_use_any_case():
     """Names are case-sensitive and may be lower or mixed case."""
 
     class Mixed(BitMask):
-        bits = {"low": "Lower case", "Mixed": "Mixed case", "B" * 68: "Longest allowed"}
+        bits = [
+            Bit("low", 0, "Lower case"),
+            Bit("Mixed", 1, "Mixed case"),
+            Bit("B" * 68, 2, "Longest allowed"),
+        ]
 
     assert Mixed.bit("Mixed") == 1, "A mixed-case name was not accepted"
     with pytest.raises(BitMaskError, match="Unrecognized"):
@@ -202,7 +571,7 @@ def test_bit_names_cannot_replace_bitmask_attributes(name):
     with pytest.raises(BitMaskCodingError, match="BitMask attribute"):
 
         class Shadowing(BitMask):
-            bits = {declared: "A bit"}
+            bits = [Bit(declared, 0, "A bit")]
 
 
 def test_bit_names_cannot_replace_the_class_own_attributes():
@@ -210,7 +579,7 @@ def test_bit_names_cannot_replace_the_class_own_attributes():
     with pytest.raises(BitMaskCodingError, match="class body"):
 
         class Shadowing(BitMask):
-            bits = {"bad_pixels": "A bit"}
+            bits = [Bit("bad_pixels", 0, "A bit")]
 
             def bad_pixels(self):
                 return self.flagged()
@@ -226,7 +595,7 @@ def test_definition_cannot_be_changed_after_declaration():
     with pytest.raises(TypeError):
         ExampleBitMask.bits["NEW"] = "A new bit"
     with pytest.raises(AttributeError, match="cannot be reassigned"):
-        ExampleBitMask.bits = {}
+        ExampleBitMask.bits = []
     with pytest.raises(AttributeError, match="cannot be reassigned"):
         ExampleBitMask.prefix = "OTHER"
     with pytest.raises(AttributeError, match="cannot be reassigned"):
@@ -242,7 +611,7 @@ def test_inherited_bit_attributes_are_locked():
     """A subclass's inherited bits are locked as well as its own."""
 
     class Extended(ExampleBitMask):
-        bits = {**ExampleBitMask.bits, "EXTRA": "A further bit"}
+        bits = [*ExampleBitMask.bits.values(), Bit("EXTRA", 4, "A further bit")]
 
     with pytest.raises(AttributeError, match="cannot be reassigned"):
         Extended.CR = 2
@@ -256,7 +625,7 @@ def test_bits_a_subclass_does_not_declare_are_not_its_attributes():
     """A subclass that declares fewer bits does not have the others."""
 
     class Reduced(ExampleBitMask):
-        bits = {"NODATA": "Pixel has no data"}
+        bits = [Bit("NODATA", 0, "Pixel has no data")]
 
     with pytest.raises(AttributeError, match="no bit"):
         Reduced.CR
@@ -265,9 +634,9 @@ def test_bits_a_subclass_does_not_declare_are_not_its_attributes():
 def test_bits_are_discoverable():
     """Each bit is a documented attribute, so dir() and help() show it."""
     assert "CR" in dir(ExampleBitMask), "A bit is missing from dir()"
-    assert ExampleBitMask.__dict__["CR"].__doc__ == ExampleBitMask.bits["CR"], (
-        "A bit attribute's docstring is not the bit's description"
-    )
+    assert ExampleBitMask.__dict__["CR"].__doc__ == (
+        ExampleBitMask.bits["CR"].description
+    ), "A bit attribute's docstring is not the bit's description"
 
 
 # ----------------------------------------------------------------------
@@ -308,7 +677,7 @@ def test_minimum_dtype_at_each_boundary(nbits, signed, unsigned):
     """
 
     class Sized(BitMask):
-        bits = {f"B{i}": f"Bit {i}" for i in range(nbits)}
+        bits = [Bit(f"B{i}", i, f"Bit {i}") for i in range(nbits)]
 
     assert Sized.minimum_dtype(signed=True) == signed, (
         f"{nbits} signed bits should use {signed.__name__}"
@@ -330,7 +699,7 @@ def test_minimum_dtype_holds_every_bit(nbits, signed):
     """
 
     class Sized(BitMask):
-        bits = {f"B{i}": f"Bit {i}" for i in range(nbits)}
+        bits = [Bit(f"B{i}", i, f"Bit {i}") for i in range(nbits)]
 
     value = np.zeros(1, dtype=Sized.minimum_dtype(signed=signed))
     top = f"B{nbits - 1}"
@@ -562,7 +931,7 @@ def test_type_too_narrow_for_a_bit_is_rejected():
     """
 
     class TenBitMask(BitMask):
-        bits = {f"B{i}": f"Bit {i}" for i in range(10)}
+        bits = [Bit(f"B{i}", i, f"Bit {i}") for i in range(10)]
 
     value = np.zeros(3, dtype=np.uint8)
     with pytest.raises(BitMaskError, match="does not fit"):
@@ -767,12 +1136,12 @@ def test_retiring_a_bit_does_not_invalidate_existing_files(recwarn):
 
     class BeforeRetirement(BitMask):
         prefix = "EXBIT"
-        bits = {
-            "NODATA": "Pixel has no data",
-            "CR": "Pixel contaminated by a cosmic ray",
-            "OLDFLAG": "Pixel was rejected by a since-removed test",
-            "LOWSNR": "Pixel has low signal-to-noise",
-        }
+        bits = [
+            Bit("NODATA", 0, "Pixel has no data"),
+            Bit("CR", 1, "Pixel contaminated by a cosmic ray"),
+            Bit("OLDFLAG", 2, "Pixel was rejected by a since-removed test"),
+            Bit("LOWSNR", 3, "Pixel has low signal-to-noise"),
+        ]
 
     hdr = BeforeRetirement.to_header()
     ExampleBitMask.validate_header(hdr)
@@ -790,12 +1159,13 @@ def test_long_descriptions_do_not_warn(recwarn):
 
     class Verbose(BitMask):
         prefix = "VRB"
-        bits = {
-            "AVERYLONGBITNAME": (
-                "A description far longer than a FITS card can hold, which must therefore be "
-                "truncated somewhere, and it may as well be here where it is intentional."
+        bits = [
+            Bit(
+                "AVERYLONGBITNAME",
+                0,
+                "A description far longer than a FITS card can hold, which must therefore be truncated somewhere, and it may as well be here where it is intentional.",
             ),
-        }
+        ]
 
     hdr = Verbose.to_header()
     assert len(recwarn.list) == 0, (
@@ -825,7 +1195,7 @@ def test_cards_fit_for_any_name_and_description_length(namelen, desclen, recwarn
 
     class Sweep(BitMask):
         prefix = "SW"
-        bits = {"N" * namelen: "D" * desclen}
+        bits = [Bit("N" * namelen, 0, "D" * desclen)]
 
     card = str(Sweep.to_header().cards[0])
     assert len(recwarn.list) == 0, (
@@ -841,10 +1211,10 @@ def test_validate_header_detects_renumbering():
 
     class Renumbered(BitMask):
         prefix = "EXBIT"
-        bits = {
-            "NODATA": "Pixel has no data",
-            "LOWSNR": "Pixel has low signal-to-noise",  # was bit 3, now bit 1
-        }
+        bits = [
+            Bit("NODATA", 0, "Pixel has no data"),
+            Bit("LOWSNR", 1, "Pixel has low signal-to-noise"),
+        ]
 
     hdr = ExampleBitMask.to_header()
     with pytest.raises(BitMaskError, match="do not match"):
@@ -855,10 +1225,10 @@ def test_keywords_do_not_change_as_bits_are_added():
     """A bit's keyword is the same whether the mask has 10 bits or 64."""
 
     class TenBits(BitMask):
-        bits = {f"B{i}": f"Bit {i}" for i in range(10)}
+        bits = [Bit(f"B{i}", i, f"Bit {i}") for i in range(10)]
 
     class ElevenBits(BitMask):
-        bits = {f"B{i}": f"Bit {i}" for i in range(11)}
+        bits = [Bit(f"B{i}", i, f"Bit {i}") for i in range(11)]
 
     ten, eleven = TenBits.to_dict(), ElevenBits.to_dict()
     assert all(eleven[keyword] == name for keyword, name in ten.items()), (
@@ -883,7 +1253,7 @@ def test_invalid_prefix_fails_when_the_class_is_declared(prefix):
 
         class Invalid(BitMask):
             prefix = declared
-            bits = {"A": "a"}
+            bits = [Bit("A", 0, "a")]
 
 
 def test_invalid_prefix_override_is_rejected():
@@ -899,7 +1269,7 @@ def test_header_keywords_never_need_hierarch(recwarn):
 
     class Widest(BitMask):
         prefix = "ABCDEF"
-        bits = {f"B{i}": f"Bit {i}" for i in range(64)}
+        bits = [Bit(f"B{i}", i, f"Bit {i}") for i in range(64)]
 
     hdr = Widest.to_header()
     assert len(recwarn.list) == 0, (
@@ -910,21 +1280,24 @@ def test_header_keywords_never_need_hierarch(recwarn):
     )
 
 
+def _replaced(mask_class, new):
+    """Return a mask class's bits, with the bit of the same name replaced."""
+    return [new if bit.name == new.name else bit for bit in mask_class.bits.values()]
+
+
 def test_fingerprint_ignores_retirement_but_not_rewording():
     """The fingerprint changes when a description does, but not on retirement."""
 
     class Reworded(BitMask):
         prefix = "EXBIT"
-        bits = {**ExampleBitMask.bits, "CR": "Pixel hit by a particle"}
+        bits = _replaced(ExampleBitMask, Bit("CR", 1, "Pixel hit by a particle"))
 
     class Unretired(BitMask):
         prefix = "EXBIT"
-        bits = {
-            **ExampleBitMask.bits,
-            "OLDFLAG": ExampleBitMask.bits["OLDFLAG"][
-                len(RETIRED_BIT_PREFIX) :
-            ].lstrip(),
-        }
+        bits = _replaced(
+            ExampleBitMask,
+            Bit("OLDFLAG", 2, ExampleBitMask.bits["OLDFLAG"].description),
+        )
 
     assert Reworded.fingerprint() != ExampleBitMask.fingerprint(), (
         "Changing a description did not change the fingerprint"
@@ -939,7 +1312,7 @@ def test_changed_description_warns():
 
     class Reworded(BitMask):
         prefix = "EXBIT"
-        bits = {**ExampleBitMask.bits, "CR": "Pixel hit by a particle"}
+        bits = _replaced(ExampleBitMask, Bit("CR", 1, "Pixel hit by a particle"))
 
     hdr = ExampleBitMask.to_header()
     with pytest.warns(BitMaskWarning, match="fingerprint"):
@@ -1055,7 +1428,7 @@ def test_shared_methods_on_the_class_and_an_instance():
     assert mask.flagged_bits(1) == ["NODATA", "CR", "LOWSNR"], (
         "flagged_bits on an instance did not report the element"
     )
-    assert len(mask.unpack()) == 3, (
+    assert len(mask.unpack()) == 4, (
         "unpack on an instance did not give one array per bit"
     )
 
@@ -1064,7 +1437,11 @@ def test_custom_methods_go_in_the_definition():
     """A method declared with the bits works on an instance."""
 
     class Photometry(BitMask):
-        bits = {"NODATA": "No data", "SATURATED": "Saturated", "GHOST": "Ghost image"}
+        bits = [
+            Bit("NODATA", 0, "No data"),
+            Bit("SATURATED", 1, "Saturated"),
+            Bit("GHOST", 2, "Ghost image"),
+        ]
 
         def bad_for_photometry(self):
             return self.flagged(flag=["NODATA", "SATURATED"])
@@ -1202,7 +1579,7 @@ def test_mask_has_no_default_array():
     with pytest.raises(ValueError, match="without a copy"):
         np.asarray(mask, dtype=bool, copy=False)
     assert_array_equal(
-        data[mask.flagged()], [1.0, 3.0], err_msg="flagged() did not index"
+        data[mask.flagged(flag="LOWSNR")], [3.0], err_msg="flagged() did not index"
     )
 
 
@@ -1255,7 +1632,9 @@ def test_mask_bit_operators():
         )
     # NODATA, CR and LOWSNR are 1, 2 and 8.  OLDFLAG (4) is retired and 16 is
     # undeclared, so ~ leaves both as they are.
-    inverted = ~ExampleBitMask(np.array([1, 2, 0, 4, 16], dtype=np.uint8))
+    with pytest.warns(BitMaskWarning, match=r"declare: \[4\]"):
+        stray = ExampleBitMask(np.array([1, 2, 0, 4, 16], dtype=np.uint8))
+    inverted = ~stray
     assert type(inverted) is ExampleBitMask, "~ did not give a mask"
     assert_array_equal(
         inverted.array,

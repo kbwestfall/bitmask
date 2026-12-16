@@ -18,7 +18,7 @@ from astropy.nddata.bitmask import (
     extend_bit_flag_map,
     interpret_bit_flags,
 )
-from bitmask import BitMask
+from bitmask import Bit, BitMask
 
 
 class WideBitMask(BitMask):
@@ -27,7 +27,7 @@ class WideBitMask(BitMask):
     """
 
     prefix = "WIDE"
-    bits = {f"B{i:02d}": f"Bit {i}" for i in range(64)}
+    bits = [Bit(f"B{i:02d}", i, f"Bit {i}") for i in range(64)]
 
 
 WideDQ = extend_bit_flag_map("WideDQ", **{f"B{i:02d}": 1 << i for i in range(64)})

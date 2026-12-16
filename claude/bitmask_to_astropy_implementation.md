@@ -14,7 +14,7 @@ other path is relative to the top of the repository, where commands are run.
 |---|---|
 | 0. Astropy's conventions and dependency floors | Done; committed through `070fdc1` |
 | 1. Correctness, robustness, the mask instance and selectors | Done; committed as `1eb7505` and `0614a38`; CI passes on GitHub |
-| 2. Definitions and output | Not started |
+| 2. Definitions and output | Done locally; awaiting commit |
 | 3. Replacing astropy's functions | Not started |
 | 4. Documentation | Not started |
 | 5. The astropy branch | Not started |
@@ -572,6 +572,124 @@ follow-up choices were made at the same time, each as recommended. The result is
 | `np.asarray(a, dtype=bool)`, `np.ma.array(data, mask=a)` | True wherever any bit is set |
 | `a.dtype`, `a[i, j]`, `a.any()`, `a.all()`, `a.sum()`, `bool(a)`, iteration | As for `a.array` |
 
+## Phase 2: definitions and output
+
+Started 2026-12-16, from commit `c8fccae`. It covers plan §6 items 2–7, and the Phase 1 items
+deferred to it (D20, D21).
+
+| Item (plan §6) | Status |
+|---|---|
+| 1. `BitSelector` | Moved to Phase 1 by the plan |
+| 2. Explicit positions and reserved bits (W8, Q-Z4) | Done, in a revised form; D33, D34, D38, D39 |
+| 3. Retired bits (W9, Q-F) | Done; D32; closes D20 |
+| 4. Undeclared bits (W10, Q-F, Q-Y) | Done; D35; closes D21's first point |
+| 5. `invert` (W11) | Done; closes D21's second point |
+| 6. `info(format=...)` (W12, Q9) | Done; D36 |
+| 7. `parse(spec)` (W13, Q-A, Q-Z3) | Done; D37; closes D21's third point |
+
+**Questions settled with the user before starting** (2026-12-16):
+- `undeclared()` returns a boolean array, True where an element has a bit set outside the
+  declaration, and doesn't warn (recommended).
+- A description starting with `[RETIRED]` is ordinary text, and `RETIRED_BIT_PREFIX` is
+  removed (the user's choice; the recommendation was to raise at declaration).
+- `np.asarray(mask, dtype=bool)`, and so `np.ma.array(data, mask=mask)`, stays True wherever
+  any bit is set, as D30 made it, rather than following `flagged()` (recommended).
+
+**Revised during the phase** (2026-12-16, before committing). The user proposed a `Bit`
+that carries its own name, with a class factory taking a class name and a list of `Bit`
+objects. After discussion (a factory-made class loses its class body, and doesn't pickle
+unless the factory sets its module), they chose the class-body form instead: `bits` is
+declared as a list of `Bit(name, position, description, retired=False)`, with the first
+three required, and becomes the `{name: Bit}` mapping when the class is created. No
+factory. `Bit` checks only its arguments' types; the class checks the names. This replaces
+the plan's form of item 2 (D33).
+
+**What was done.**
+- **`Bit`** (item 2): `Bit(name, position, description, retired=False)`, exported. It is
+  immutable, compares and hashes by value, pickles, and checks its arguments' types.
+- **Declarations** (item 2): `bits` is a list (or tuple) of `Bit` objects, in any order.
+  Positions may leave gaps, which are reserved. When the class is created it becomes a
+  read-only mapping of name to `Bit`, in position order. A subclass that declares no `bits`
+  keeps its base's; one that extends them writes `[*Base.bits.values(), Bit(...)]`.
+- **Retired bits** (item 3): declared with `retired=True`. When reading they count:
+  `flagged()` with no `flag`, `any_of()` with no bits, `select()` without `any_of`,
+  `flagged_bits` and `unpack` include them. When writing they still can't be set. `keys()`
+  and `all_keys()` keep their meanings. `~mask` still toggles `keys()` only.
+- **Undeclared bits** (item 4): `undeclared()`, a shared method like the others. An
+  instance warns, with a `BitMaskWarning` giving the number of values and the bit
+  positions, when it is made from an array, when `mask.array` is replaced, and when
+  integers are assigned with `mask[...] = ...`. Writing into `mask.array` isn't checked.
+- **`invert`** (item 5): `flagged(..., invert=True)` on the class and on an instance.
+- **`info(format='long' | 'table')`** (item 6). `'long'`, the default, prints as before and
+  marks retired bits; `'table'` returns an `astropy.table.Table`.
+- **`parse(spec)`** (item 7): names joined by `,`, `+` or `|`, returning a selector.
+- **Headers:** a retired bit's comment starts with `[RETIRED]`; a reserved position has no
+  card.
+- Tests: every declaration moved to a list of `Bit` objects, and the existing tests to
+  retired bits counting when reading; new ones cover each item above. `README.md` (declaring with positions,
+  `info(format='table')`, `parse`, retiring, a new "Undeclared bits" section), the module
+  docstring and `CHANGELOG.md` were updated.
+
+**Timing.** `timing.py` is unchanged, at 1.0–1.1× of astropy. The undeclared-bit check adds
+about 1 ms to making a mask from a 4096×4096 `uint8` array, against about 5 ms for one
+`flagged()` call: one `np.bitwise_or.reduce` pass settles the usual case of no undeclared
+bits, and only a mask that has some pays for a second pass to count them.
+
+**Deviations.**
+- **D32. The old retirement prefix is plain text** (item 3 says only that the prefix is
+  removed). A class declaring `"[RETIRED] ..."` gets an active bit with that description, so
+  code moved from `dc3` must switch to `Bit(..., retired=True)` by hand; nothing warns. The
+  user chose this over raising at declaration. The FITS comment still marks a retired bit
+  with `[RETIRED]`, for people reading the header.
+- **D33. Bits are declared as a list of self-describing `Bit` objects, with required
+  positions** (the user's revision, above). This replaces item 2's
+  `Bit(description, *, position=None, retired=False)` in a `{name: Bit or description}`
+  mapping, and the all-or-none rule for positions (Q-Z4): every position is explicit, so the
+  order of a declaration no longer carries meaning. A dictionary, or a plain description,
+  is refused. `Bit.position` is always the real position, and `bit(name)` reads it.
+- **D34. `nbits`, `max_value` and `minimum_dtype` with gaps.** The plan doesn't say. `nbits`
+  stays the number of declared bits; `max_value` is the value with every declared bit set
+  (no longer `2**nbits - 1`); `minimum_dtype` follows the highest position.
+- **D35. Details of the undeclared-bit check:**
+  - it isn't repeated for masks made from a mask already checked: slices, the results of
+    the bit operators, `copy()`, and a mask made from another of the same class;
+  - it runs before the values are stored or assigned, so with the warning turned into an
+    error the mask is left unchanged;
+  - the class forms, on raw values, never warn;
+  - in a signed mask, a negative value has the sign bit set, which is undeclared unless the
+    class declares bit 63 of an `int64`;
+  - as decided with the user, the boolean conversion still includes undeclared bits, so
+    `np.ma.array(data, mask=mask)` masks elements that `flagged()` ignores. The APE should
+    state this with the rest of D30.
+- **D36. `info` details:** `'long'` returns None, as before, and adds "(retired)" to a
+  retired bit's line; the table's `value` column is `uint64`, so that bit 63 fits; reserved
+  positions have no row; an unknown `format` raises `BitMaskError`.
+- **D37. `parse` details:** the three separators can be mixed; spaces around names are
+  ignored; an empty string, an empty name between separators, and anything that isn't a
+  string raise `BitMaskError`; an integer is anything `int(text, 0)` reads, so `'0x10'`
+  counts.
+- **D38. More declaration checks:** two bits with the same name or position are refused.
+  `Bit` raises `BitMaskCodingError` for a name or description that isn't a string, a
+  position that isn't an integer from 0 to 63, or a `retired` that isn't a `bool`. Since
+  positions stop at 63, a 65th bit fails there, and the separate "at most 64 bits" check is
+  gone.
+- **D39. The fingerprint is unchanged:** it still hashes the names and descriptions in bit
+  order, not the positions, which `validate_header` already checks. Existing fingerprints
+  keep their values, and retiring a bit still doesn't change one.
+- **D40. `astropy.table` is imported** by the module, for `info(format='table')`. It is
+  already a dependency through `astropy`, but adds about 0.12 s to importing `bitmask`
+  (about 0.5 s in all, measured with `python -X importtime`). It could be imported inside
+  `info` instead, against the convention that imports go at the top.
+
+### Verification at the end of Phase 2
+
+- `uv run ruff check` and `uv run ruff format --check` are clean.
+- `uv run pytest`: 428 passed, including the README doctests.
+- `uv run tox`: all five environments pass, the oldest with numpy 2.0.0 and astropy 6.1.0.
+- All four functional `bitmask_vs_nddata/` scripts run, also with `-W error`; `masks.py`
+  and `edge_cases.py` declare their masks as lists of `Bit` objects.
+- `timing.py`: within 1.1× of astropy on every row.
+
 ## Deviations from the plan
 
 | # | Phase | Item | Deviation | Status |
@@ -595,8 +713,8 @@ follow-up choices were made at the same time, each as recommended. The result is
 | D17 | 0 | 8 | Oldest run uses `lowest-direct`, not astropy's `lowest` | Done |
 | D18 | 1 | 7 | Class forms on `BitMaskMeta`, through `sharedmethod` | Done |
 | D19 | 1 | 1, 6 | `flagged` uses numpy's `out=` and `casting="unsafe"` | Done |
-| D20 | 1 | 8 | Retired bits can be tested and cleared, not set | Revisit in Phase 2 |
-| D21 | 1 | 7, 8 | Undeclared-bit check on assignment, `invert=` and `parse` deferred | Phase 2 |
+| D20 | 1 | 8 | Retired bits can be tested and cleared, not set | Closed in Phase 2 (item 3) |
+| D21 | 1 | 7, 8 | Undeclared-bit check on assignment, `invert=` and `parse` deferred | Closed in Phase 2 |
 | D22 | 1 | 4 | Extra declaration checks (keywords, class-body names, descriptions) | Done |
 | D23 | 1 | 4 | `_fits_comment` gives no comment when there is no room | Done |
 | D24 | 1 | 7 | Bits dropped by a subclass raise `AttributeError` | Done |
@@ -607,3 +725,12 @@ follow-up choices were made at the same time, each as recommended. The result is
 | D29 | 1 | 7 | `bitmask_vs_nddata.md` doctests fail until Phase 4 | Phase 4 |
 | D30 | 1 | 7; §8 | Q-Z2: bit operators work on bits; no default array conversion | Done; APE to state |
 | D31 | 1 | 7 | `__array_function__`, and the edges of D30 | Done |
+| D32 | 2 | 3 | A `[RETIRED]` description is plain text; `RETIRED_BIT_PREFIX` removed | Done |
+| D33 | 2 | 2 | `bits` declared as a list of `Bit(name, position, description)`; positions required | Done |
+| D34 | 2 | 2 | `nbits`, `max_value` and `minimum_dtype` with gaps | Done |
+| D35 | 2 | 4 | Details of the undeclared-bit check; boolean conversion unchanged | Done; APE to state |
+| D36 | 2 | 6 | `info` details | Done |
+| D37 | 2 | 7 | `parse` details | Done |
+| D38 | 2 | 2 | Duplicate names and positions refused; `Bit` checks its arguments | Done |
+| D39 | 2 | 2 | Fingerprint unchanged by positions and retirement | Done |
+| D40 | 2 | 6 | `astropy.table` imported by the module | Done |
