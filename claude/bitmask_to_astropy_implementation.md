@@ -288,11 +288,12 @@ Phase 5 needs no CI of its own, because astropy's CI takes over there.
 | `py312-test` | 2.5.5 | 8.0.3 | 2.0.1.5 | 236 passed |
 | `py313-test` | 2.5.5 | 8.0.3 | 2.0.1.5 | 236 passed |
 | `py314-test` | 2.5.5 | 8.0.3 | 2.0.1.5 | 236 passed |
-| `py312-test-oldestdeps` | 2.0.0 | 6.1.0 | 2.0.1.1 | 236 passed |
+| `py312-test-oldestdeps` | 2.0.0 | 6.1.0 | 2.0.1.5 | 236 passed (after D17) |
 | `codestyle` | | | | `ruff check` and `ruff format` pass |
 
-Astropy's `lowest` resolution works, so the decision-4 fallback to `lowest-direct` isn't
-needed. The macOS and Windows jobs can only be checked on GitHub, with the first run.
+Astropy's `lowest` resolution passed locally, but failed in the first CI run, so the
+decision-4 fallback to `lowest-direct` was made (D17). The macOS and Windows jobs can only
+be checked on GitHub.
 
 **Deviations, and why.**
 - **D13. The pytest configuration turns warnings into errors** (`filterwarnings =
@@ -311,6 +312,12 @@ needed. The macOS and Windows jobs can only be checked on GitHub, with the first
 
     This was found by running `uv run tox -e codestyle --` locally.
 
+    The first CI run of this job failed before running tox, because a comment explaining
+    this sat inside the `envs: |` block. The workflow pastes that block into a
+    double-quoted shell argument, so the comment's double quotes broke it. The comment
+    now sits above `envs:`, where the shell never sees it. Nothing in an `envs` block may
+    contain a double quote.
+
   `tox.ini`'s `codestyle` environment stays as astropy has it.
 - **D15. The `tox` and `tox-uv` floors are the installed versions** (4.69.1 and 1.39.3),
   which `uv add` wrote and which have been tested, not astropy's (4.33 and 1.35). Only
@@ -320,6 +327,15 @@ needed. The macOS and Windows jobs can only be checked on GitHub, with the first
   `py314-test-oldestdeps`, which try to build numpy 2.0 from source and fail. Astropy's CI
   never runs them, but a plain `uv run tox` does, so the list names exactly the environments
   that work.
+- **D17. The oldest run lowers only the direct dependencies (`lowest-direct`),** as
+  decision 4 allows, not every dependency (`lowest`) as in astropy. In the first CI run,
+  `lowest` installed PyYAML 3.13 (2018), the floor that astropy 6.1 declares. On the Linux
+  runner it tried to compile its C extension, which fails against Python 3.12's headers
+  (`longintrepr.h`). Locally it had installed without failing, probably because no `libyaml`
+  is installed here, so PyYAML built without the extension. Astropy avoids this because its
+  own floors are newer. Floors for packages that aren't direct dependencies are astropy's to
+  test, not ours. With `lowest-direct`, the run gets numpy 2.0.0 and astropy 6.1.0, and their
+  own dependencies at current versions; 236 passed.
 
 **Steps (as planned).**
 1. `pyproject.toml`:
@@ -331,7 +347,7 @@ needed. The macOS and Windows jobs can only be checked on GitHub, with the first
    - `requires` names `tox-uv`;
    - `changedir = .tmp/{envname}`, with pytest given `{toxinidir}/tests` and
      `{toxinidir}/README.md`;
-   - `oldestdeps: uv_resolution = lowest`, and the `_PYTEST_FLAGS` override so that
+   - `oldestdeps: uv_resolution = lowest` (later `lowest-direct`, D17), and the `_PYTEST_FLAGS` override so that
      warnings stay warnings in that run;
    - the `codestyle` environment as in astropy.
 3. `.github/workflows/ci_workflows.yml`, astropy's structure cut down:
@@ -377,3 +393,4 @@ needed. The macOS and Windows jobs can only be checked on GitHub, with the first
 | D14 | 0 | 8 | Code style runs as a CI job, with `pytest: false` and explicit arguments | Done |
 | D15 | 0 | 8 | `tox` and `tox-uv` floors at the installed versions, not astropy's | Done |
 | D16 | 0 | 8 | `envlist` names the oldest-dependencies run on 3.12 only | Done |
+| D17 | 0 | 8 | Oldest run uses `lowest-direct`, not astropy's `lowest` | Done |

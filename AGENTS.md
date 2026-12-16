@@ -90,7 +90,7 @@ uv manages this project's packaging and environment.
   | Environment | What it runs |
   |---|---|
   | `py312-test`, `py313-test`, `py314-test` | The tests on that Python, with the newest allowed versions |
-  | `py312-test-oldestdeps` | The tests with the oldest allowed version of every dependency, direct or not; warnings stay warnings |
+  | `py312-test-oldestdeps` | The tests with the oldest allowed version of each direct dependency (`lowest-direct`); warnings stay warnings |
   | `codestyle` | The pre-commit hooks (`ruff check`, `ruff format`) on every file |
 
   Run them with `uv run tox -e <env>[,<env>...]`, or all of them with `uv run tox`. The
@@ -100,7 +100,9 @@ uv manages this project's packaging and environment.
 - **CI** (`.github/workflows/ci_workflows.yml`, cut down from astropy's) runs those
   environments on every push to `main` and every pull request, on Linux, plus `py314-test` on
   macOS and Windows, through the same OpenAstronomy workflow as astropy. Keep the workflow and
-  `tox.ini` in step: a new environment goes in both.
+  `tox.ini` in step: a new environment goes in both. Never put a double quote, even in a
+  comment, inside an `envs: |` block: the workflow pastes the block into a double-quoted
+  shell argument.
 
 - `.python-version` pins the development interpreter (3.13) to a Homebrew Python. Don't let uv
   download its own Python builds: pass `--no-python-downloads`, or set
