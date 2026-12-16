@@ -71,8 +71,9 @@ A subclass extends a mask with `bits = [*PixelBitMask.bits.values(),
 Bit(...)]`; one that declares no `bits` keeps its base's.
 
 Each bit becomes an attribute of the class, so a bit name must be a Python
-identifier of at most 68 characters, and can't be the name of a `BitMask`
-attribute or method (`flagged`, `shape`, `array`, …). `prefix` is used for the
+identifier of at most 68 characters that doesn't begin with an underscore,
+and can't be the name of a `BitMask` attribute or method (`flagged`, `shape`,
+`array`, …). `prefix` is used for the
 FITS header keywords (see below). It must be 1 to 6 characters, each an
 upper-case letter, digit, hyphen or underscore, so that the keywords fit the
 FITS limit of 8 characters. An invalid name or prefix raises
@@ -434,6 +435,197 @@ software that ignores the convention reads as floating-point values.
   or values with bits the class doesn't declare.
   To treat it as an error, use
   `warnings.simplefilter('error', bitmask.BitMaskWarning)`.
+
+## Migrating from `astropy.nddata.bitmask`
+
+`bitmask` is intended to replace the bit-mask utilities of
+`astropy.nddata.bitmask`. Those utilities are copied into `bitmask.bitmask`,
+unchanged except that they're deprecated: `bitfield_to_boolean_mask`,
+`interpret_bit_flags`, `extend_bit_flag_map`, defining a `BitFlagNameMap`
+subclass and adding flags to one with `+` each issue an
+`astropy.utils.exceptions.AstropyDeprecationWarning`. They aren't exported
+from the top-level package. This section rewrites each example of astropy's
+[bit mask documentation](https://docs.astropy.org/en/stable/nddata/bitmask.html)
+with `BitMask`. The old functions appear below only to show that the results
+match, with their warnings turned off:
+
+```python
+>>> import warnings
+>>> from astropy.utils.exceptions import AstropyDeprecationWarning
+>>> warnings.simplefilter('ignore', AstropyDeprecationWarning)
+>>> from bitmask.bitmask import bitfield_to_boolean_mask
+
+```
+
+### Declaring the flags
+
+astropy declares each flag by its value, a power of 2; `BitMask` declares
+each bit by its position, so the flag `2**k` is the bit at position `k`. A
+flag's comment becomes the bit's description, which `BitMask` requires. The
+examples below use this class, which declares a name for each of the 8 bits
+astropy's examples use:
+
+```python
+>>> class StDQ(BitMask):
+...     bits = [
+...         Bit('CR', 0, 'Cosmic ray'),
+...         Bit('GHOST', 1, 'Optical ghost'),
+...         Bit('CLOUDY', 2, 'Cloudy'),
+...         Bit('RAINY', 3, 'Dome closed'),
+...         Bit('WARM', 4, 'Warm pixel'),
+...         Bit('HOT', 5, 'Hot pixel'),
+...         Bit('DEAD', 6, 'Dead pixel'),
+...         Bit('SATURATED', 7, 'Pixel is saturated'),
+...     ]
+...
+>>> B = StDQ
+
+```
+
+astropy extends a map by subclassing it, with `extend_bit_flag_map`, or with
+`+`. A `BitMask` is extended only by subclassing (see
+[Declaring a mask](#declaring-a-mask)):
+
+```python
+>>> class StCam1DQ(StDQ):
+...     bits = [*StDQ.bits.values(), Bit('BLEED', 8, 'Charge bleed')]
+...
+
+```
+
+astropy looks names up without regard to case (`ST_DQ.cloudy`,
+`ST_DQ['Rainy']`); `BitMask` names are case-sensitive. A flag's value is the
+`int` of its selector:
+
+```python
+>>> int(StCam1DQ.CLOUDY), int(StCam1DQ.RAINY)
+(4, 8)
+
+```
+
+An existing map converts to a mask class with `BitMask.from_flag_name_map`,
+and a mask class to a map, for code that still takes `flag_name_map=`, with
+`to_flag_name_map`, which issues no warning:
+
+```python
+>>> from bitmask.bitmask import BitFlagNameMap
+>>> class ImageDQ(BitFlagNameMap):
+...     NODATA = 1, 'Pixel has no data'
+...     SATURATED = 2, 'Pixel is saturated'
+...     COSMICRAY = 16
+...
+>>> ImageBitMask = BitMask.from_flag_name_map(
+...     ImageDQ, name='ImageBitMask', prefix='MASK', module=__name__
+... )
+>>> list(ImageBitMask.bits.values())
+[Bit('NODATA', 0, 'Pixel has no data'), Bit('SATURATED', 1, 'Pixel is saturated'), Bit('COSMICRAY', 4, '')]
+>>> ImageBitMask.to_flag_name_map()
+<BitFlagNameMap 'ImageBitMask'>
+
+```
+
+Each flag, including those the map inherits, becomes a bit, in its original
+case, and a flag without a comment gets an empty description. The new class
+records the module given as `module=` as its own. Masks of the class can be
+pickled only if they are given `module=__name__` and the class is assigned to
+a module-level name equal to its `name`, as here. In the other direction,
+retired bits become ordinary flags, since a map can't retire one.
+
+### Creating boolean masks
+
+`bitfield_to_boolean_mask(bitfield, ignore_flags=...)` is True where a bit is
+set that isn't ignored. `BitMask.flagged` is True where a selected bit is set,
+so an ignored bit is one removed from the selection with `without`:
+
+```python
+>>> B.flagged(217, flag=B.any_of().without(B.WARM, B.DEAD))
+True
+>>> bitfield_to_boolean_mask(217, ignore_flags='16,64')
+array(True)
+
+```
+
+The rows of astropy's Table 1, each a bit field and the bit mask it ignores,
+give the same results. `B.from_value(n)` is the selector of the bits of an
+integer:
+
+```python
+>>> rows = [(217, 80), (217, 175), (9, 73), (9, 0), (9, 255)]
+>>> [bool(B.flagged(field, flag=B.any_of().without(B.from_value(ignore))))
+...  for field, ignore in rows]
+[True, True, False, True, False]
+
+```
+
+astropy's other examples:
+
+```python
+>>> B.flagged(9, flag=B.any_of().without(B.CR, B.RAINY, B.DEAD))
+False
+>>> B.flagged([9, 10, 73, 217], flag=B.any_of().without(B.CR, B.RAINY, B.DEAD))
+array([False,  True, False,  True])
+>>> B.flagged([9, 10, 73, 217],
+...           flag=B.any_of().without(B.parse('CR,RAINY,DEAD'))).astype(np.uint8)
+array([0, 1, 0, 1], dtype=uint8)
+
+```
+
+`flip_bits=True`, or a leading `~` in a string, turns the ignored flags into
+the only flags tested. That is a plain selection:
+
+```python
+>>> B.flagged([9, 10, 73, 217], flag=B.GHOST | B.CLOUDY | B.WARM | B.HOT | B.SATURATED)
+array([False,  True, False,  True])
+>>> bitfield_to_boolean_mask([9, 10, 73, 217], ignore_flags='~2+4+16+32+128')
+array([False,  True, False,  True])
+
+```
+
+`good_mask_value=True` inverts the boolean mask, as `invert=True` does:
+
+```python
+>>> B.flagged([9, 10, 73, 217], flag=B.any_of().without(B.CR, B.RAINY, B.DEAD),
+...           invert=True)
+array([ True, False,  True, False])
+
+```
+
+A map made from the class works with the old function:
+
+```python
+>>> bitfield_to_boolean_mask([9, 10, 73, 217], ignore_flags='CR,RAINY,DEAD',
+...                          flag_name_map=StDQ.to_flag_name_map())
+array([False,  True, False,  True])
+
+```
+
+### Arguments and their replacements
+
+| astropy | `bitmask` |
+|---|---|
+| `class ImageDQ(BitFlagNameMap): SATURATED = 8, 'Saturated'` | `class ImageBitMask(BitMask): bits = [Bit('SATURATED', 3, 'Saturated')]` |
+| `extend_bit_flag_map('New', ImageDQ, BLEED=16)`, `ImageDQ + [('BLEED', 16)]` | `class New(ImageBitMask): bits = [*ImageBitMask.bits.values(), Bit('BLEED', 4, '...')]` |
+| `ImageDQ.SATURATED`, `ImageDQ['saturated']` | `int(ImageBitMask.SATURATED)` |
+| An existing map | `BitMask.from_flag_name_map(ImageDQ)`; back with `ImageBitMask.to_flag_name_map()` |
+| `bitfield_to_boolean_mask(dq)`, `ignore_flags=0` | `ImageBitMask.flagged(dq)` |
+| `ignore_flags=24`, `[8, 16]`, `'8,16'`, `'8+16'` or `'8\|16'` | `flag=B.any_of().without(B.from_value(24))` |
+| `ignore_flags='SATURATED,BLEED'`, `flag_name_map=ImageDQ` | `flag=B.any_of().without(B.SATURATED, B.BLEED)`, or `without(B.parse('SATURATED,BLEED'))` |
+| `ignore_flags=[8, 16], flip_bits=True`, `'~(8+16)'` | `flag=B.from_value(24)` |
+| `ignore_flags='~(SATURATED+BLEED)'` | `flag=B.SATURATED \| B.BLEED`, or `flag=B.parse('SATURATED+BLEED')` |
+| `good_mask_value=True` | `invert=True` |
+| `dtype=np.uint8` | `.astype(np.uint8)` on the result |
+| `ignore_flags=None`, `'None'`, `'INDEF'`, `'~0'` | `np.zeros(np.shape(dq), dtype=bool)` (nothing is flagged) |
+| `interpret_bit_flags('SATURATED,BLEED', flag_name_map=ImageDQ)` | `int(B.parse('SATURATED,BLEED'))` |
+
+`B` stands for the mask class. Two differences matter when results are
+compared:
+
+- **astropy tests every bit; `flagged` tests only declared bits.** A bit the
+  class doesn't declare is ignored, so declare every bit the data use, as
+  `StDQ` does above. `undeclared()` finds values with other bits set, and a
+  mask instance warns about them.
+- **Names are case-sensitive**, and `parse` takes names only: no integers, `~`
+  or parentheses. An integer selection is `B.from_value(n)`.
 
 ## Development
 

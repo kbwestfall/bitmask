@@ -14,8 +14,8 @@ other path is relative to the top of the repository, where commands are run.
 |---|---|
 | 0. Astropy's conventions and dependency floors | Done; committed through `070fdc1` |
 | 1. Correctness, robustness, the mask instance and selectors | Done; committed as `1eb7505` and `0614a38`; CI passes on GitHub |
-| 2. Definitions and output | Done locally; awaiting commit |
-| 3. Replacing astropy's functions | Not started |
+| 2. Definitions and output | Done; committed as `8a9b845`; CI passes on GitHub |
+| 3. Replacing astropy's functions | Done; not yet committed |
 | 4. Documentation | Not started |
 | 5. The astropy branch | Not started |
 | 6. The APE | Not started |
@@ -690,6 +690,149 @@ bits, and only a mask that has some pays for a second pass to count them.
   and `edge_cases.py` declare their masks as lists of `Bit` objects.
 - `timing.py`: within 1.1× of astropy on every row.
 
+## Phase 3: replacing astropy's functions
+
+Started 2026-12-16, from commit `8a9b845`. It covers plan §7.
+
+| Item (plan §7) | Status |
+|---|---|
+| 1. `from_flag_name_map` and `to_flag_name_map` | Done; D45, D47 |
+| 2. Deprecated wrappers, and astropy's tests | Done, copied rather than built on `BitMask`; D41–D44 |
+| 3. Migration guide in `README.md` | Done; D46 |
+
+**Findings before starting.** Item 2 asks for two things that can't both hold. Its criterion
+is that astropy's `test_bitmask.py` passes, and that file uses the module's private names:
+`bitmask._is_bit_flag`, `bitmask._is_int`, `bitmask.BitFlag`, and
+`monkeypatch.setattr(bitmask, "_ENABLE_BITFLAG_CACHING", ...)`, which switches the maps'
+look-up cache off. It also tests `BitFlagNameMap`'s locking, `__version__`, `+` and `repr`,
+which have no counterpart in `BitMask`. Wrappers built on `BitMask` would have to reimplement
+all of that, so they wouldn't be "built on" it in any useful sense. Separately,
+`astropy/nddata/__init__.py` does `from .bitmask import *`, so deprecating the names through
+a module-level `__getattr__` would warn on every `import astropy.nddata`: the warnings have
+to come when the names are used.
+
+**Questions settled with the user before starting** (2026-12-16; all four as recommended):
+- The wrappers are astropy's code, copied into `bitmask.py` with attribution, with only the
+  deprecation warnings added, and exempt from the conventions in `AGENTS.md` (D41).
+- `since` is `"9.0"`, from one private module constant, to be corrected in Phase 5 (D42).
+- The copied tests ignore the deprecation warnings with one `pytestmark` line; our own tests
+  check that the warnings are issued (D43).
+- `from_flag_name_map` takes `module=`; the README documents what pickling needs (D45).
+
+**What was done.**
+- **The copied interface** (item 2): everything in astropy's `astropy/nddata/bitmask.py`
+  after its `__all__`, from astropy `main` (`9.0.dev`, last changed in `b5d0542379`; the
+  installed 8.0.3 differs only in docstring typos and a `ruff` comment), appended to
+  `src/bitmask/bitmask.py` under a banner naming its source and the lines changed. The five
+  public names are added to the module's `__all__`, which already lists `bitmask`'s own.
+  `numbers`, `deprecated` and `AstropyDeprecationWarning` are imported. The module docstring's
+  attribution note and `licenses/README.md` name the copy.
+- **The converters** (item 1): `BitMask.from_flag_name_map(flag_name_map, *, name=None,
+  prefix="BIT", module=None)` and `BitMask.to_flag_name_map(*, name=None)`, class methods.
+- **Tests:** `tests/test_astropy_bitmask.py` is astropy's test file, with its import changed
+  and a `pytestmark` line added (122 tests, all passing). `tests/test_bitmask.py` has 26
+  new tests: each deprecated path warns exactly once, at the caller; the converters, a
+  round trip, pickling with and without `module=`, and their errors; and nine cases checking
+  that each replacement in the README's migration table gives the same boolean mask as
+  `bitfield_to_boolean_mask`.
+- **The migration guide** (item 3): a new "Migrating from `astropy.nddata.bitmask`" section
+  in `README.md`. It rewrites every example of astropy's `docs/nddata/bitmask.rst`,
+  including Table 1, as a doctest, shows the old function giving the same result where it
+  helps, and ends with the table of old arguments and their replacements that item 3 asks
+  for.
+- **In passing:** the module docstring's attribution note still described bits as "a
+  class-level mapping of name to description", which went stale in Phase 2. It now
+  describes the list of `Bit` objects.
+
+**Deviations.**
+- **D41. The wrappers are astropy's code, copied, not built on `BitMask`** (the user's
+  choice, from the findings above). The criterion of item 2, astropy's tests passing, is met
+  exactly, and the behavior is astropy's by construction, including its private helpers
+  (`BitFlag`, `BitFlagNameMeta`, `_is_bit_flag`, `_is_int`, `_ENABLE_BITFLAG_CACHING`,
+  `_SUPPORTED_FLAGS`). The copy keeps astropy's style, not ours: truthiness tests, nested
+  conditions and so on are left alone, so that it can be compared line by line with the
+  original. It passes our `ruff` configuration unchanged, since that is astropy's. The cost
+  is about 730 lines, most of them docstrings, that `BitMask` doesn't use, until the copy is
+  removed with the deprecation.
+- **D42. How the warnings are issued.** All are `AstropyDeprecationWarning`, and each
+  deprecated use issues exactly one, pointing at the user's line:
+  - `bitfield_to_boolean_mask`, `interpret_bit_flags` and `extend_bit_flag_map` carry
+    astropy's `@deprecated(_DEPRECATED_SINCE, alternative=...)`;
+  - defining a `BitFlagNameMap` subclass warns in `BitFlagNameMeta.__new__`, since maps are
+    used as classes and never instantiated. The base class (no bases) and a map built by
+    `extend_bit_flag_map`, which has already warned and passes astropy's own
+    `_locked=False`, don't warn;
+  - adding to a map with `+` warns in `__add__` itself, which then calls the undecorated
+    `extend_bit_flag_map.__wrapped__`; through the decorated function, the warning pointed
+    into `bitmask.py`;
+  - `bitfield_to_boolean_mask` calls `interpret_bit_flags.__wrapped__`, so that one call
+    doesn't warn twice;
+  - `InvalidBitFlag` isn't deprecated, since only the deprecated code raises it.
+
+  `_DEPRECATED_SINCE = "9.0"` stands for the astropy version that would deprecate the
+  interface, and is to be corrected in Phase 5. Each change to the copy is marked with a
+  comment.
+- **D43. The copied tests' warnings.** `filterwarnings = ["error"]` would turn every
+  deprecation warning into a failure, so the copy adds
+  `pytestmark = pytest.mark.filterwarnings("ignore::...AstropyDeprecationWarning")`. Its
+  `pytest.warns(UserWarning)` checks are unaffected, since `AstropyDeprecationWarning` isn't
+  a `UserWarning`. Apart from that line, the import (`from bitmask import bitmask`) and a
+  comment naming the source, the file is astropy's, so the plan's D9 (the test license
+  comment) doesn't apply to it: it keeps astropy's own.
+- **D44. The deprecated names aren't exported from the top-level package.** They are in
+  `bitmask.bitmask.__all__`, matching astropy's module, so `from bitmask.bitmask import
+  bitfield_to_boolean_mask` works, but `bitmask.__init__` exports only `bitmask`'s own
+  names. New code finding them at the top level would be steered towards an interface that
+  is already deprecated. The plan doesn't say.
+- **D45. Converter details** (the plan gives only the two names):
+  - the new class is a subclass of the class `from_flag_name_map` is called on, so a base
+    adding methods but no bits can be used;
+  - the flags are found in the class dictionaries along the map's MRO, nearest class first,
+    which gives the names in their original case (the map's own look-up is
+    case-insensitive), skipping everything that starts with an underscore, including the
+    map's `_locked`, `__version__` and `_cache`;
+  - a flag's description is its own comment, `vars(flag).get("__doc__")`, since
+    `flag.__doc__` falls back to `BitFlag`'s docstring; a flag without one gets `""`;
+  - the map's `__version__` is dropped, having no counterpart;
+  - a flag beyond bit 63 raises `BitMaskError`; a name that can't be a bit name (such as
+    `keys`) or an invalid `prefix` raises `BitMaskCodingError` from the class declaration;
+  - without `module=`, the class records `bitmask.bitmask` as its module, and its masks
+    don't pickle; with `module=__name__` and a module-level name equal to `name`, they do;
+  - `to_flag_name_map` includes retired bits as ordinary flags, and refuses (with
+    `BitMaskError`) names that differ only in case, which a map can't tell apart. (A bit
+    name starting with an underscore, which a map wouldn't treat as a flag, is refused by
+    the declaration; see D47.) It builds the
+    map as `extend_bit_flag_map` does, but without the warning, so that it can be used at
+    import time under `filterwarnings = ["error"]`.
+- **D46. The migration guide's examples use their own class.** astropy's examples test
+  values with bits that their own `ST_DQ` map doesn't name (2, 16, 128), which
+  `bitfield_to_boolean_mask` counts and `BitMask.flagged` ignores. The guide declares an
+  eight-bit `StDQ`, naming every bit the examples use, so that each gives astropy's result;
+  the table's notes state the difference. The guide turns off `AstropyDeprecationWarning`
+  with `warnings.simplefilter` to show the old functions, which lasts for the rest of the
+  README's doctest (it is the last section that runs code); pytest restores the filters
+  after it.
+
+- **D47. Bit names can't begin with an underscore** (found during the phase; fixed at the
+  user's request, 2026-12-16). `__init_subclass__` reserved only the public names of
+  `BitMask`, so a bit could take the name of a private attribute and replace it:
+  `Bit("_wrap", 0, "...")` made `|` between masks fail with
+  `TypeError: 'BitSelector' object is not callable`. This dated from Phases 1 and 2.
+  `_name_problem` now refuses every name beginning with an underscore, with
+  `BitMaskCodingError`, which also covers private attributes added later and those of
+  subclasses. `to_flag_name_map` no longer needs its own refusal of such names. The plan
+  doesn't say.
+
+### Verification at the end of Phase 3
+
+- `uv run ruff check` and `uv run ruff format --check` are clean, including the copied code
+  and tests.
+- `uv run pytest`: 577 passed, including the 122 copied astropy tests and the README
+  doctests.
+- `uv run tox`: all five environments pass, the oldest with numpy 2.0.0 and astropy 6.1.0.
+- The four functional `bitmask_vs_nddata/` scripts run, also with `-W error`.
+- Every `bitmask.rst` example has a doctested equivalent in `README.md`.
+
 ## Deviations from the plan
 
 | # | Phase | Item | Deviation | Status |
@@ -734,3 +877,10 @@ bits, and only a mask that has some pays for a second pass to count them.
 | D38 | 2 | 2 | Duplicate names and positions refused; `Bit` checks its arguments | Done |
 | D39 | 2 | 2 | Fingerprint unchanged by positions and retirement | Done |
 | D40 | 2 | 6 | `astropy.table` imported by the module | Done |
+| D41 | 3 | 2 | Wrappers copied from astropy, not built on `BitMask` | Done; removed with the deprecation |
+| D42 | 3 | 2 | How the deprecation warnings are issued; `since = "9.0"` | Phase 5 (`since`) |
+| D43 | 3 | 2 | Copied tests ignore the warnings with `pytestmark` | Done |
+| D44 | 3 | 2 | Deprecated names not exported from the top-level package | Done |
+| D45 | 3 | 1 | Converter details | Done |
+| D46 | 3 | 3 | Migration guide's own eight-bit class; warnings off in the README | Done |
+| D47 | 3 | — | Bit names can't begin with an underscore | Done |

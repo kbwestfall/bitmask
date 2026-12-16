@@ -79,3 +79,12 @@ All notable changes to `bitmask` are recorded here. Versions are git tags; see
 - Added `flagged(..., invert=True)`.
 - Added `info(format='table')`, which returns an `astropy.table.Table`.
 - Added `parse()`, which builds a selector from a string of bit names.
+- Added `BitMask.from_flag_name_map()` and `to_flag_name_map()`, which convert
+  from and to astropy's `BitFlagNameMap`.
+- Added astropy's `bitfield_to_boolean_mask`, `interpret_bit_flags`,
+  `BitFlagNameMap`, `extend_bit_flag_map` and `InvalidBitFlag` to
+  `bitmask.bitmask`, copied from `astropy.nddata.bitmask` with astropy's
+  tests, and deprecated with `AstropyDeprecationWarning`.
+- Added a guide to migrating from `astropy.nddata.bitmask` to `README.md`.
+- Fixed: a bit name can no longer begin with an underscore, which let a bit
+  replace a private attribute of `BitMask`.

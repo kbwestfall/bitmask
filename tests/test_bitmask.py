@@ -12,6 +12,7 @@ import pytest
 from numpy.testing import assert_array_equal
 
 from astropy.io import fits
+from astropy.utils.exceptions import AstropyDeprecationWarning
 from bitmask import (
     Bit,
     BitMask,
@@ -20,6 +21,12 @@ from bitmask import (
     BitMaskWarning,
     BitPlane,
     BitSelector,
+)
+from bitmask.bitmask import (
+    BitFlagNameMap,
+    bitfield_to_boolean_mask,
+    extend_bit_flag_map,
+    interpret_bit_flags,
 )
 
 
@@ -544,6 +551,16 @@ def test_invalid_bit_names_fail_when_the_class_is_declared(name):
     with pytest.raises(BitMaskCodingError, match="bit name"):
 
         class Invalid(BitMask):
+            bits = [Bit(declared, 0, "A bit")]
+
+
+@pytest.mark.parametrize("name", ["_wrap", "_HIDDEN", "__init__"])
+def test_bit_names_cannot_begin_with_an_underscore(name):
+    """A leading underscore is refused, so a bit cannot replace a private name."""
+    declared = name
+    with pytest.raises(BitMaskCodingError, match="begins with an underscore"):
+
+        class Private(BitMask):
             bits = [Bit(declared, 0, "A bit")]
 
 
@@ -1852,4 +1869,243 @@ def test_bit_63_through_a_mask():
     )
     assert mask.flagged_bits(0) == ["B63"], (
         "Bit 63 was not reported at a selected element"
+    )
+
+
+# ----------------------------------------------------------------------
+# astropy's bit flag name maps, and its deprecated interface
+# ----------------------------------------------------------------------
+# A map made from a mask class, which issues no deprecation warning.
+IMAGE_DQ = ImageBitMask.to_flag_name_map(name="ImageDQ")
+
+# A class made from a map, found by pickle as this module's ConvertedBitMask.
+ConvertedBitMask = BitMask.from_flag_name_map(
+    IMAGE_DQ, name="ConvertedBitMask", prefix="MASK", module=__name__
+)
+
+# Values using only the declared bits of ImageBitMask, since astropy's
+# functions test every bit and BitMask.flagged only the declared ones.
+MIGRATION_VALUES = np.array([0, 1, 8, 9, 16, 24, 72, 127], dtype=np.uint8)
+
+
+def _define_flag_name_map():
+    """
+    Define a map as astropy's documentation does: subclassed, with a gap, a
+    flag without a comment, a lower-case name, and an inherited flag.
+
+    Returns
+    -------
+    type
+        The subclass of the deprecated map.
+    """
+    with pytest.warns(AstropyDeprecationWarning, match="BitFlagNameMap is deprecated"):
+
+        class StDQ(BitFlagNameMap):
+            CR = 1, "Cosmic ray"
+            cloudy = 4
+            RAINY = 8, "Dome closed"
+
+    with pytest.warns(AstropyDeprecationWarning, match="BitFlagNameMap is deprecated"):
+
+        class StCam1DQ(StDQ):
+            HOT = 16, "Hot pixel"
+            DEAD = 2**63
+
+    return StCam1DQ
+
+
+@pytest.mark.parametrize(
+    ("call", "match"),
+    [
+        (
+            lambda: bitfield_to_boolean_mask(MIGRATION_VALUES, ignore_flags=8),
+            "bitfield_to_boolean_mask function is deprecated",
+        ),
+        (
+            lambda: interpret_bit_flags("4,8"),
+            "interpret_bit_flags function is deprecated",
+        ),
+        (
+            lambda: extend_bit_flag_map("StDQ", CR=1),
+            "extend_bit_flag_map function is deprecated",
+        ),
+        (
+            lambda: IMAGE_DQ + [("EXTRA", 128)],
+            "Adding to a BitFlagNameMap is deprecated",
+        ),
+    ],
+)
+def test_astropy_functions_are_deprecated(call, match):
+    """Each deprecated function warns once, pointing at its caller."""
+    with pytest.warns(AstropyDeprecationWarning, match=match) as record:
+        call()
+    assert len(record) == 1, (
+        f"A deprecated call issued {len(record)} warnings rather than one"
+    )
+    assert record[0].filename == __file__, (
+        "The deprecation warning does not point at the caller"
+    )
+
+
+def test_defining_a_flag_name_map_is_deprecated():
+    """Subclassing BitFlagNameMap warns once, at the class statement."""
+    with pytest.warns(
+        AstropyDeprecationWarning, match="Use a BitMask subclass instead"
+    ) as record:
+
+        class StDQ(BitFlagNameMap):
+            CR = 1
+
+    assert len(record) == 1, "Defining a map did not warn exactly once"
+    assert record[0].filename == __file__, (
+        "The deprecation warning does not point at the class statement"
+    )
+    assert StDQ.cr == 1, "The deprecated map no longer works"
+
+
+def test_from_flag_name_map():
+    """Each flag, inherited or not, becomes a bit in its original case."""
+    converted = BitMask.from_flag_name_map(_define_flag_name_map(), prefix="ST")
+    assert converted.__name__ == "StCam1DQ", "The class did not take the map's name"
+    assert issubclass(converted, BitMask), "The class is not a BitMask"
+    assert list(converted.bits.values()) == [
+        Bit("CR", 0, "Cosmic ray"),
+        Bit("cloudy", 2, ""),
+        Bit("RAINY", 3, "Dome closed"),
+        Bit("HOT", 4, "Hot pixel"),
+        Bit("DEAD", 63, ""),
+    ], "The bits do not match the map's flags"
+    assert converted.prefix == "ST", "The prefix was not set"
+    assert converted.__module__ == "bitmask.bitmask", (
+        "Without module=, the class does not record this module"
+    )
+
+
+def test_from_flag_name_map_on_a_subclass():
+    """Called on a subclass, the new class inherits its methods."""
+
+    class WithMethods(BitMask):
+        def count(self):
+            return int(np.count_nonzero(self.flagged()))
+
+    converted = WithMethods.from_flag_name_map(IMAGE_DQ)
+    assert issubclass(converted, WithMethods), "The class is not a subclass"
+    assert converted(np.array([0, 3, 8])).count() == 2, "The method was not inherited"
+
+
+def test_flag_name_map_round_trip():
+    """A mask class survives conversion to a map and back."""
+    assert list(ConvertedBitMask.bits.values()) == list(ImageBitMask.bits.values()), (
+        "The bits changed in the round trip"
+    )
+    assert ConvertedBitMask.fingerprint() == ImageBitMask.fingerprint(), (
+        "The fingerprint changed in the round trip"
+    )
+
+
+def test_converted_class_pickles_with_module():
+    """With module=__name__ and a module-level name, a converted mask pickles."""
+    mask = ConvertedBitMask(np.array([0, 9], dtype=np.uint8))
+    assert pickle.loads(pickle.dumps(mask)).identical(mask), (
+        "A mask of a class made with module=__name__ did not pickle"
+    )
+    unregistered = BitMask.from_flag_name_map(IMAGE_DQ)
+    with pytest.raises(pickle.PicklingError, match="ImageDQ"):
+        pickle.dumps(unregistered(np.array([0, 9], dtype=np.uint8)))
+
+
+@pytest.mark.parametrize(
+    ("flags", "kwargs", "error", "match"),
+    [
+        (None, {}, BitMaskError, "is not a BitFlagNameMap subclass"),
+        ({"WIDE": 2**64}, {}, BitMaskError, "2\\*\\*64, beyond bit 63"),
+        ({"keys": 1}, {}, BitMaskCodingError, "the name of a BitMask attribute"),
+        ({"CR": 1}, {"prefix": "lower"}, BitMaskCodingError, "prefix"),
+    ],
+)
+def test_from_flag_name_map_errors(flags, kwargs, error, match):
+    """A map that cannot be declared as bits is refused."""
+    if flags is None:
+        flag_name_map = dict
+    else:
+        with pytest.warns(AstropyDeprecationWarning, match="deprecated"):
+            flag_name_map = extend_bit_flag_map("Bad", **flags)
+    with pytest.raises(error, match=match):
+        BitMask.from_flag_name_map(flag_name_map, **kwargs)
+
+
+def test_to_flag_name_map():
+    """Each bit, retired or not, becomes a flag with its description."""
+    flag_name_map = ExampleBitMask.to_flag_name_map()
+    assert issubclass(flag_name_map, BitFlagNameMap), "The map is not a BitFlagNameMap"
+    assert repr(flag_name_map) == "<BitFlagNameMap 'ExampleBitMask'>", (
+        "The map did not take the class's name"
+    )
+    assert [flag_name_map[key] for key in ExampleBitMask.all_keys()] == [1, 2, 4, 8], (
+        "The flag values are not the bit values"
+    )
+    assert vars(flag_name_map.CR)["__doc__"] == "Pixel contaminated by a cosmic ray", (
+        "A bit's description did not become its flag's comment"
+    )
+    assert flag_name_map.oldflag == 4, "A retired bit is missing from the map"
+    assert Full64BitMask.to_flag_name_map().B63 == 2**63, "Bit 63 is missing"
+    with pytest.raises(AttributeError, match="read-only"):
+        flag_name_map.CR = 8
+
+
+def test_to_flag_name_map_refuses_names_differing_in_case():
+    """A map looks names up without regard to case, so it cannot hold both."""
+
+    class Unmappable(BitMask):
+        bits = [Bit("CR", 0, ""), Bit("cr", 1, "")]
+
+    with pytest.raises(BitMaskError, match="differ only in case"):
+        Unmappable.to_flag_name_map()
+
+
+B = ImageBitMask
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "flag", "invert"),
+    [
+        ({}, None, False),
+        ({"ignore_flags": 0}, None, False),
+        ({"ignore_flags": 24}, B.any_of().without(B.SATURATED, B.COSMICRAY), False),
+        (
+            {"ignore_flags": [8, 16]},
+            B.any_of().without(B.SATURATED, B.COSMICRAY),
+            False,
+        ),
+        (
+            {"ignore_flags": "SATURATED,COSMICRAY", "flag_name_map": IMAGE_DQ},
+            B.select(without=["SATURATED", "COSMICRAY"]),
+            False,
+        ),
+        (
+            {"ignore_flags": [8, 16], "flip_bits": True},
+            B.SATURATED | B.COSMICRAY,
+            False,
+        ),
+        ({"ignore_flags": "~(8+16)"}, B.SATURATED | B.COSMICRAY, False),
+        (
+            {"ignore_flags": "~(SATURATED|COSMICRAY)", "flag_name_map": IMAGE_DQ},
+            B.parse("SATURATED|COSMICRAY"),
+            False,
+        ),
+        (
+            {"ignore_flags": 24, "good_mask_value": True},
+            B.any_of().without(B.SATURATED, B.COSMICRAY),
+            True,
+        ),
+    ],
+)
+def test_migration_equivalents(kwargs, flag, invert):
+    """Each replacement in the README's migration table gives the same mask."""
+    with pytest.warns(AstropyDeprecationWarning, match="deprecated"):
+        expected = bitfield_to_boolean_mask(MIGRATION_VALUES, **kwargs)
+    assert_array_equal(
+        ImageBitMask.flagged(MIGRATION_VALUES, flag=flag, invert=invert),
+        expected,
+        err_msg=f"BitMask.flagged does not reproduce bitfield_to_boolean_mask({kwargs})",
     )
