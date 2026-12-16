@@ -1,0 +1,9 @@
+# The ruff hooks of astropy's .pre-commit-config.yaml, at this repository's ruff version.
+# Install with `pre-commit install`; pre-commit itself isn't a dependency of the project.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.7
+    hooks:
+      - id: ruff-check
+        args: ["--fix", "--show-fixes"]
+      - id: ruff-format

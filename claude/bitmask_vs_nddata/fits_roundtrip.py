@@ -14,14 +14,15 @@ The four ways:
 Prints the ``bitmask`` header cards, then a Markdown table.  Run with
 ``uv run python claude/bitmask_vs_nddata/fits_roundtrip.py``.
 """
+
 import tempfile
 from pathlib import Path
 
 import numpy as np
+from masks import ImageBitMask, example_mask
+
 from astropy.io import fits
 from astropy.nddata import CCDData, FlagCollection
-
-from masks import ImageBitMask, example_mask
 
 
 def _hdu_summary(path):
@@ -39,7 +40,7 @@ def _hdu_summary(path):
         The extension name and data type of each HDU after the primary.
     """
     with fits.open(path) as hdus:
-        return ', '.join(f'{hdu.name} ({hdu.data.dtype})' for hdu in hdus[1:])
+        return ", ".join(f"{hdu.name} ({hdu.data.dtype})" for hdu in hdus[1:])
 
 
 def _definition_cards(path):
@@ -60,7 +61,8 @@ def _definition_cards(path):
     with fits.open(path) as hdus:
         return sum(
             keyword.startswith(ImageBitMask.prefix)
-            for hdu in hdus for keyword in hdu.header.keys()
+            for hdu in hdus
+            for keyword in hdu.header.keys()
         )
 
 
@@ -82,8 +84,8 @@ def _validates(hdr):
     try:
         ImageBitMask.validate_header(hdr)
     except Exception as e:
-        return f'no ({type(e).__name__})'
-    return 'yes'
+        return f"no ({type(e).__name__})"
+    return "yes"
 
 
 def write_bitmask_only(path, data, m):
@@ -104,12 +106,14 @@ def write_bitmask_only(path, data, m):
     tuple
         The integer mask read back and the header holding the definitions.
     """
-    fits.HDUList([
-        fits.PrimaryHDU(data),
-        fits.ImageHDU(m, header=ImageBitMask.to_header(), name='MASK')
-    ]).writeto(path)
+    fits.HDUList(
+        [
+            fits.PrimaryHDU(data),
+            fits.ImageHDU(m, header=ImageBitMask.to_header(), name="MASK"),
+        ]
+    ).writeto(path)
     with fits.open(path) as hdus:
-        return np.array(hdus['MASK'].data), hdus['MASK'].header.copy()
+        return np.array(hdus["MASK"].data), hdus["MASK"].header.copy()
 
 
 def write_ccd_mask(path, data, m):
@@ -130,7 +134,7 @@ def write_ccd_mask(path, data, m):
     tuple
         The mask read back and the primary header.
     """
-    CCDData(data, unit='adu', mask=m).write(path)
+    CCDData(data, unit="adu", mask=m).write(path)
     ccd = CCDData.read(path)
     return ccd.mask, ccd.header
 
@@ -154,9 +158,13 @@ def write_ccd_flags(path, data, m):
         The flags read back and the primary header.
     """
     CCDData(
-        data, unit='adu', mask=ImageBitMask.flagged(m), flags=m, meta=ImageBitMask.to_header()
-    ).write(path, hdu_flags='FLAGS')
-    ccd = CCDData.read(path, hdu_flags='FLAGS')
+        data,
+        unit="adu",
+        mask=ImageBitMask.flagged(m),
+        flags=m,
+        meta=ImageBitMask.to_header(),
+    ).write(path, hdu_flags="FLAGS")
+    ccd = CCDData.read(path, hdu_flags="FLAGS")
     return ccd.flags, ccd.header
 
 
@@ -183,11 +191,13 @@ def write_ccd_collection(path, data, m):
     flags = FlagCollection(shape=m.shape)
     for key, plane in zip(ImageBitMask.keys(), ImageBitMask.unpack(m)):
         flags[key] = plane
-    CCDData(data, unit='adu', flags=flags).write(path, hdu_flags='FLAGS')
-    ccd = CCDData.read(path, hdu_flags='FLAGS')
+    CCDData(data, unit="adu", flags=flags).write(path, hdu_flags="FLAGS")
+    ccd = CCDData.read(path, hdu_flags="FLAGS")
     rebuilt = np.zeros_like(m)
     for key, plane in ccd.flags.items():
-        rebuilt[plane.astype(bool)] = ImageBitMask.turn_on(rebuilt[plane.astype(bool)], key)
+        rebuilt[plane.astype(bool)] = ImageBitMask.turn_on(
+            rebuilt[plane.astype(bool)], key
+        )
     return rebuilt, ccd.header
 
 
@@ -199,29 +209,29 @@ def main():
     m = example_mask()
     data = np.arange(m.size, dtype=float).reshape(m.shape)
     approaches = [
-        ('1. `bitmask` header on a mask HDU', write_bitmask_only),
-        ('2. `CCDData(mask=m)`', write_ccd_mask),
-        ('3. `CCDData(mask=..., flags=m, meta=to_header())`', write_ccd_flags),
-        ('4. `CCDData(flags=FlagCollection)`', write_ccd_collection),
+        ("1. `bitmask` header on a mask HDU", write_bitmask_only),
+        ("2. `CCDData(mask=m)`", write_ccd_mask),
+        ("3. `CCDData(mask=..., flags=m, meta=to_header())`", write_ccd_flags),
+        ("4. `CCDData(flags=FlagCollection)`", write_ccd_collection),
     ]
-    print('Cards written by ImageBitMask.to_header():')
+    print("Cards written by ImageBitMask.to_header():")
     print(repr(ImageBitMask.to_header()))
     print()
     print(
-        '| Approach | HDUs after the primary | Definition cards | Integer mask recovered '
-        '| `validate_header` |'
+        "| Approach | HDUs after the primary | Definition cards | Integer mask recovered "
+        "| `validate_header` |"
     )
-    print('|---|---|---|---|---|')
+    print("|---|---|---|---|---|")
     with tempfile.TemporaryDirectory() as tmp:
         for i, (label, writer) in enumerate(approaches):
-            path = Path(tmp) / f'approach{i + 1}.fits'
+            path = Path(tmp) / f"approach{i + 1}.fits"
             recovered, hdr = writer(path, data, m)
             same = recovered.dtype == m.dtype and np.array_equal(recovered, m)
             print(
-                f'| {label} | {_hdu_summary(path)} | {_definition_cards(path)} '
-                f'| {"yes" if same else f"no ({recovered.dtype})"} | {_validates(hdr)} |'
+                f"| {label} | {_hdu_summary(path)} | {_definition_cards(path)} "
+                f"| {'yes' if same else f'no ({recovered.dtype})'} | {_validates(hdr)} |"
             )
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

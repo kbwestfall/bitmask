@@ -11,15 +11,16 @@ Prints the versions used and a Markdown table.  Run with
 ``uv run python claude/bitmask_vs_nddata/timing.py``.  The numbers depend on
 the machine; they are a snapshot, not a benchmark.
 """
+
 import platform
 import timeit
 
-import astropy
 import numpy as np
-from astropy.nddata.bitmask import bitfield_to_boolean_mask
-
-import bitmask
 from masks import ImageBitMask, ImageDQ, ImageMask
+
+import astropy
+import bitmask
+from astropy.nddata.bitmask import bitfield_to_boolean_mask
 
 
 def timing_tasks():
@@ -34,32 +35,34 @@ def timing_tasks():
         array and ``mask`` to the same array wrapped in an ``ImageMask``.
     """
     return [
-        ('Any flag set', 'ImageBitMask.flagged(m)', 'bitfield_to_boolean_mask(m)'),
+        ("Any flag set", "ImageBitMask.flagged(m)", "bitfield_to_boolean_mask(m)"),
         (
-            'One flag (`SATURATED`)',
+            "One flag (`SATURATED`)",
             "ImageBitMask.flagged(m, flag='SATURATED')",
-            "bitfield_to_boolean_mask(m, ignore_flags='~SATURATED', flag_name_map=ImageDQ)"
+            "bitfield_to_boolean_mask(m, ignore_flags='~SATURATED', flag_name_map=ImageDQ)",
         ),
         (
-            'One flag, by attribute',
-            'mask.SATURATED',
-            "bitfield_to_boolean_mask(m, ignore_flags='~SATURATED', flag_name_map=ImageDQ)"
+            "One flag, by attribute",
+            "mask.SATURATED",
+            "bitfield_to_boolean_mask(m, ignore_flags='~SATURATED', flag_name_map=ImageDQ)",
         ),
         (
-            'Two flags',
+            "Two flags",
             "ImageBitMask.flagged(m, flag=['SATURATED', 'COSMICRAY'])",
-            "bitfield_to_boolean_mask(m, ignore_flags='~(SATURATED,COSMICRAY)', "
-            'flag_name_map=ImageDQ)'
+            (
+                "bitfield_to_boolean_mask(m, ignore_flags='~(SATURATED,COSMICRAY)', "
+                "flag_name_map=ImageDQ)"
+            ),
         ),
         (
-            'Any flag except `USER`',
+            "Any flag except `USER`",
             "ImageBitMask.flagged(m, exclude='USER')",
-            "bitfield_to_boolean_mask(m, ignore_flags='USER', flag_name_map=ImageDQ)"
+            "bitfield_to_boolean_mask(m, ignore_flags='USER', flag_name_map=ImageDQ)",
         ),
         (
-            'Set `USER` everywhere',
+            "Set `USER` everywhere",
             "ImageBitMask.turn_on(m, 'USER')",
-            'm | np.uint8(ImageDQ.USER)'
+            "m | np.uint8(ImageDQ.USER)",
         ),
     ]
 
@@ -95,22 +98,28 @@ def main():
     rng = np.random.default_rng(seed=8675309)
     m = rng.integers(0, ImageBitMask.max_value + 1, size=(4096, 4096), dtype=np.uint8)
     namespace = {
-        'np': np, 'm': m, 'mask': ImageMask(m), 'ImageBitMask': ImageBitMask,
-        'ImageDQ': ImageDQ, 'bitfield_to_boolean_mask': bitfield_to_boolean_mask
+        "np": np,
+        "m": m,
+        "mask": ImageMask(m),
+        "ImageBitMask": ImageBitMask,
+        "ImageDQ": ImageDQ,
+        "bitfield_to_boolean_mask": bitfield_to_boolean_mask,
     }
     print(
-        f'Python {platform.python_version()}, numpy {np.__version__}, '
-        f'astropy {astropy.__version__}, bitmask {bitmask.__version__}, '
-        f'{platform.machine()} {platform.system()}'
+        f"Python {platform.python_version()}, numpy {np.__version__}, "
+        f"astropy {astropy.__version__}, bitmask {bitmask.__version__}, "
+        f"{platform.machine()} {platform.system()}"
     )
     print()
-    print('| Task | `bitmask` (ms) | `astropy` (ms) | `bitmask` / `astropy` |')
-    print('|---|---:|---:|---:|')
+    print("| Task | `bitmask` (ms) | `astropy` (ms) | `bitmask` / `astropy` |")
+    print("|---|---:|---:|---:|")
     for task, ours, theirs in timing_tasks():
         ours_ms = _best_time(ours, namespace)
         theirs_ms = _best_time(theirs, namespace)
-        print(f'| {task} | {ours_ms:.1f} | {theirs_ms:.1f} | {ours_ms / theirs_ms:.1f} |')
+        print(
+            f"| {task} | {ours_ms:.1f} | {theirs_ms:.1f} | {ours_ms / theirs_ms:.1f} |"
+        )
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

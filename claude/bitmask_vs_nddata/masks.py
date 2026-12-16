@@ -5,9 +5,10 @@ and with :class:`astropy.nddata.bitmask.BitFlagNameMap`.
 The other scripts in this directory import from this module.  See
 ``bitmask_vs_nddata.md`` in the parent directory, ``claude/``.
 """
-import numpy as np
-from astropy.nddata.bitmask import BitFlagNameMap
 
+import numpy as np
+
+from astropy.nddata.bitmask import BitFlagNameMap
 from bitmask import BitMask, BitMaskArray
 
 
@@ -15,15 +16,16 @@ class ImageBitMask(BitMask):
     """
     Bad-pixel flags for a CCD image: the example mask of the comparison.
     """
-    prefix = 'MASK'
+
+    prefix = "MASK"
     bits = {
-        'NODATA': 'Pixel has no data',
-        'BPM': 'Pixel marked as bad by instrument team',
-        'MINCOUNTS': 'Pixel below instrument minimum value',
-        'SATURATED': 'Pixel is saturated',
-        'COSMICRAY': 'Pixel is affected by a cosmic ray',
-        'NOTFINITE': 'Pixel value is not finite',
-        'USER': 'Pixel masked by user',
+        "NODATA": "Pixel has no data",
+        "BPM": "Pixel marked as bad by instrument team",
+        "MINCOUNTS": "Pixel below instrument minimum value",
+        "SATURATED": "Pixel is saturated",
+        "COSMICRAY": "Pixel is affected by a cosmic ray",
+        "NOTFINITE": "Pixel value is not finite",
+        "USER": "Pixel masked by user",
     }
 
 
@@ -31,6 +33,7 @@ class ImageMask(BitMaskArray):
     """
     An integer mask array whose bits are defined by :class:`ImageBitMask`.
     """
+
     bitmask = ImageBitMask
 
 
@@ -41,13 +44,14 @@ class ImageDQ(BitFlagNameMap):
     Each flag is given by its value (a power of two), not its position, so
     ``NODATA = 1`` is bit 0 and ``USER = 64`` is bit 6.
     """
-    NODATA = 1, 'Pixel has no data'
-    BPM = 2, 'Pixel marked as bad by instrument team'
-    MINCOUNTS = 4, 'Pixel below instrument minimum value'
-    SATURATED = 8, 'Pixel is saturated'
-    COSMICRAY = 16, 'Pixel is affected by a cosmic ray'
-    NOTFINITE = 32, 'Pixel value is not finite'
-    USER = 64, 'Pixel masked by user'
+
+    NODATA = 1, "Pixel has no data"
+    BPM = 2, "Pixel marked as bad by instrument team"
+    MINCOUNTS = 4, "Pixel below instrument minimum value"
+    SATURATED = 8, "Pixel is saturated"
+    COSMICRAY = 16, "Pixel is affected by a cosmic ray"
+    NOTFINITE = 32, "Pixel value is not finite"
+    USER = 64, "Pixel masked by user"
 
 
 def example_mask():
@@ -67,14 +71,19 @@ def example_mask():
     """
     mask = ImageMask((4, 4), asuint=True)
     single = {
-        (1, 0): 'NODATA', (1, 1): 'BPM', (1, 2): 'MINCOUNTS', (2, 0): 'SATURATED',
-        (2, 1): 'COSMICRAY', (2, 2): 'NOTFINITE', (3, 0): 'USER'
+        (1, 0): "NODATA",
+        (1, 1): "BPM",
+        (1, 2): "MINCOUNTS",
+        (2, 0): "SATURATED",
+        (2, 1): "COSMICRAY",
+        (2, 2): "NOTFINITE",
+        (3, 0): "USER",
     }
     for index, flag in single.items():
         mask.mask[index] = ImageBitMask.turn_on(mask.mask[index], flag)
-    mask.mask[3,1] = ImageBitMask.turn_on(mask.mask[3,1], ['SATURATED', 'COSMICRAY'])
-    mask.mask[3,2] = ImageBitMask.turn_on(mask.mask[3,2], ['BPM', 'USER'])
-    mask.mask[3,3] = ImageBitMask.turn_on(mask.mask[3,3], ImageBitMask.keys())
+    mask.mask[3, 1] = ImageBitMask.turn_on(mask.mask[3, 1], ["SATURATED", "COSMICRAY"])
+    mask.mask[3, 2] = ImageBitMask.turn_on(mask.mask[3, 2], ["BPM", "USER"])
+    mask.mask[3, 3] = ImageBitMask.turn_on(mask.mask[3, 3], ImageBitMask.keys())
     return np.array(mask.mask)
 
 
@@ -86,5 +95,5 @@ def main():
     ImageBitMask.info()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

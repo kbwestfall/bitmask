@@ -8,7 +8,7 @@ Exceptions raised by ``bitmask``.
     (BSD 3-Clause); see ``licenses/README.md``.
 """
 
-__all__ = ['BitMaskError', 'BitMaskCodingError', 'BitMaskWarning']
+__all__ = ["BitMaskCodingError", "BitMaskError", "BitMaskWarning"]
 
 
 class BitMaskError(Exception):
@@ -17,7 +17,6 @@ class BitMaskError(Exception):
 
     This is also the base class of every exception the package raises.
     """
-    pass
 
 
 class BitMaskCodingError(BitMaskError):
@@ -29,7 +28,6 @@ class BitMaskCodingError(BitMaskError):
     :class:`~bitmask.BitMaskArray` that declares no bitmask.  A user seeing it
     has found a definition to fix, not a call to correct.
     """
-    pass
 
 
 class BitMaskWarning(UserWarning):
@@ -42,4 +40,3 @@ class BitMaskWarning(UserWarning):
     Turn it into an error with :func:`warnings.simplefilter` if that should
     never pass.
     """
-    pass

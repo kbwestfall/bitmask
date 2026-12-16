@@ -85,18 +85,17 @@ import hashlib
 import json
 import re
 import textwrap
-from typing import ClassVar
 import warnings
+from typing import ClassVar
 
 import numpy as np
 
-from .exceptions import BitMaskError, BitMaskCodingError, BitMaskWarning
+from .exceptions import BitMaskCodingError, BitMaskError, BitMaskWarning
+
+__all__ = ["RETIRED_BIT_PREFIX", "BitMask", "BitMaskArray"]
 
 
-__all__ = ['BitMask', 'BitMaskArray', 'RETIRED_BIT_PREFIX']
-
-
-RETIRED_BIT_PREFIX = '[RETIRED]'
+RETIRED_BIT_PREFIX = "[RETIRED]"
 """
 Prefix marking a retired bit in its description.
 
@@ -126,11 +125,11 @@ def _prefix_problem(prefix):
     str, None
         None if the prefix is valid, otherwise a description of the problem.
     """
-    if not isinstance(prefix, str) or re.fullmatch(r'[A-Z0-9_-]{1,6}', prefix) is None:
+    if not isinstance(prefix, str) or re.fullmatch(r"[A-Z0-9_-]{1,6}", prefix) is None:
         return (
-            f'The header keyword prefix {prefix!r} is invalid: it must be 1 to 6 characters, '
-            'each an upper-case letter, digit, hyphen or underscore, so that the prefix plus '
-            'a two-digit bit number is a valid 8-character FITS keyword.'
+            f"The header keyword prefix {prefix!r} is invalid: it must be 1 to 6 characters, "
+            "each an upper-case letter, digit, hyphen or underscore, so that the prefix plus "
+            "a two-digit bit number is a valid 8-character FITS keyword."
         )
     return None
 
@@ -168,11 +167,11 @@ def _fits_comment(keyword, value, comment):
     # ' / ' and the comment.  A string value is itself padded to 8 characters
     # inside quotes.  The card is 80 characters in all.
     quoted = max(len(value), 8) + 2
-    overhead = 8 + len('= ') + max(20, quoted) + len(' / ')
+    overhead = 8 + len("= ") + max(20, quoted) + len(" / ")
     available = 80 - overhead
     if len(comment) <= available:
         return comment
-    return comment[:max(available - 3, 0)] + '...'
+    return comment[: max(available - 3, 0)] + "..."
 
 
 class BitMask:
@@ -191,7 +190,7 @@ class BitMask:
         The largest valid mask value given the number of bits.
     """
 
-    prefix: ClassVar[str] = 'BIT'
+    prefix: ClassVar[str] = "BIT"
     """
     Prefix used for the FITS header keywords recording the bit definitions.
 
@@ -230,12 +229,12 @@ class BitMask:
         super().__init_subclass__(**kwargs)
         if len(cls.bits) > 64:
             raise BitMaskCodingError(
-                f'{cls.__name__} declares {len(cls.bits)} bits; at most 64 are allowed, since '
-                'the mask must fit in a 64-bit integer.'
+                f"{cls.__name__} declares {len(cls.bits)} bits; at most 64 are allowed, since "
+                "the mask must fit in a 64-bit integer."
             )
         problem = _prefix_problem(cls.prefix)
         if problem is not None:
-            raise BitMaskCodingError(f'{cls.__name__}: {problem}')
+            raise BitMaskCodingError(f"{cls.__name__}: {problem}")
         cls.nbits = len(cls.bits)
         cls.max_value = (1 << cls.nbits) - 1
 
@@ -261,7 +260,7 @@ class BitMask:
         """
         if flag not in cls.bits:
             raise BitMaskError(
-                f'{flag} is not a bit of {cls.__name__}.  Valid bits are: {cls.keys()}.'
+                f"{flag} is not a bit of {cls.__name__}.  Valid bits are: {cls.keys()}."
             )
         return cls.bits[flag].startswith(RETIRED_BIT_PREFIX)
 
@@ -291,7 +290,7 @@ class BitMask:
         """
         if flag not in cls.bits:
             raise BitMaskError(
-                f'{flag} is not a bit of {cls.__name__}.  Valid bits are: {cls.keys()}.'
+                f"{flag} is not a bit of {cls.__name__}.  Valid bits are: {cls.keys()}."
             )
         return list(cls.bits.keys()).index(flag)
 
@@ -349,15 +348,15 @@ class BitMask:
         unrecognized = [f for f in _flag if f not in cls.bits]
         if len(unrecognized) > 0:
             raise BitMaskError(
-                f'Unrecognized bits for {cls.__name__}: {unrecognized}.  '
-                f'Valid bits are: {cls.keys()}.'
+                f"Unrecognized bits for {cls.__name__}: {unrecognized}.  "
+                f"Valid bits are: {cls.keys()}."
             )
         retired = [f for f in _flag if cls.is_retired(f)]
         if len(retired) > 0:
             raise BitMaskError(
-                f'Retired bits of {cls.__name__} cannot be used: {retired}.  They are kept only '
-                'so that the remaining bits do not change value, and so that masks written '
-                'before they were retired can still be read.'
+                f"Retired bits of {cls.__name__} cannot be used: {retired}.  They are kept only "
+                "so that the remaining bits do not change value, and so that masks written "
+                "before they were retired can still be read."
             )
         return _flag
 
@@ -397,18 +396,20 @@ class BitMask:
             # overflow.
             return 1 << position
         if not np.issubdtype(value.dtype, np.integer):
-            raise BitMaskError(f'Mask values must have an integer type, not {value.dtype}.')
+            raise BitMaskError(
+                f"Mask values must have an integer type, not {value.dtype}."
+            )
         # The shift itself does not check: past the width of the type it
         # silently gives zero, which would make the bit read as never set.
         if position >= np.iinfo(value.dtype).bits:
             raise BitMaskError(
-                f'{flag} is bit {position} of {cls.__name__}, which does not fit in a value of '
-                f'type {value.dtype}.  Use {cls.__name__}.minimum_dtype() or wider.'
+                f"{flag} is bit {position} of {cls.__name__}, which does not fit in a value of "
+                f"type {value.dtype}.  Use {cls.__name__}.minimum_dtype() or wider."
             )
         return value.dtype.type(1) << value.dtype.type(position)
 
     @classmethod
-    def minimum_dtype(cls, asuint=False):
+    def minimum_dtype(cls, asuint=False):  # noqa: PLR0911
         """
         Return the smallest integer type that can hold every declared bit.
 
@@ -516,7 +517,9 @@ class BitMask:
             does not fit in its type.
         """
         if not np.issubdtype(type(value), np.integer):
-            raise BitMaskError(f'Expected a single integer, got {type(value).__name__}.')
+            raise BitMaskError(
+                f"Expected a single integer, got {type(value).__name__}."
+            )
         # NOTE: Only zero has no bits set.  A negative value is not empty: in a
         # signed mask, it is one with the sign bit set.
         if value == 0:
@@ -659,9 +662,9 @@ class BitMask:
         description.
         """
         for key in cls.all_keys():
-            print(f'         Bit: {key} = {cls.bit(key)}')
-            print(textwrap.fill(f' Description: {cls.bits[key]}', width=78))
-            print(' ')
+            print(f"         Bit: {key} = {cls.bit(key)}")
+            print(textwrap.fill(f" Description: {cls.bits[key]}", width=78))
+            print(" ")
 
     @classmethod
     def _resolve_prefix(cls, prefix):
@@ -714,9 +717,9 @@ class BitMask:
         for key in cls.all_keys():
             descr = cls.bits[key]
             if descr.startswith(RETIRED_BIT_PREFIX):
-                descr = descr[len(RETIRED_BIT_PREFIX):].lstrip()
+                descr = descr[len(RETIRED_BIT_PREFIX) :].lstrip()
             definitions.append([key, descr])
-        encoded = json.dumps(definitions, ensure_ascii=False).encode('utf-8')
+        encoded = json.dumps(definitions, ensure_ascii=False).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()[:16]
 
     @classmethod
@@ -750,7 +753,7 @@ class BitMask:
         omitting it would make every such file fail :func:`validate_header`.
         """
         _prefix = cls._resolve_prefix(prefix)
-        return {f'{_prefix}{cls.bit(key):02d}': key for key in cls.all_keys()}
+        return {f"{_prefix}{cls.bit(key):02d}": key for key in cls.all_keys()}
 
     @classmethod
     def to_header(cls, hdr=None, prefix=None):
@@ -790,17 +793,17 @@ class BitMask:
                 from astropy.io import fits
             except ImportError as e:
                 raise ImportError(
-                    f'{cls.__name__}.to_header needs astropy to create a FITS header, and '
-                    'astropy is not installed.  It is an optional dependency of bitmask: '
+                    f"{cls.__name__}.to_header needs astropy to create a FITS header, and "
+                    "astropy is not installed.  It is an optional dependency of bitmask: "
                     'install it with the fits extra, e.g. pip install "bitmask[fits]", or '
-                    'pass an existing header as hdr.'
+                    "pass an existing header as hdr."
                 ) from e
             _hdr = fits.Header()
         else:
             _hdr = hdr
         for keyword, key in cls.to_dict(prefix=_prefix).items():
             _hdr[keyword] = (key, _fits_comment(keyword, key, cls.bits[key]))
-        _hdr[f'{_prefix}H'] = (cls.fingerprint(), 'Fingerprint of the bit definitions')
+        _hdr[f"{_prefix}H"] = (cls.fingerprint(), "Fingerprint of the bit definitions")
         return _hdr
 
     @classmethod
@@ -834,7 +837,7 @@ class BitMask:
         for keyword in hdr.keys():
             if not keyword.startswith(_prefix):
                 continue
-            suffix = keyword[len(_prefix):]
+            suffix = keyword[len(_prefix) :]
             if not suffix.isdigit():
                 continue
             found[int(suffix)] = hdr[keyword]
@@ -879,31 +882,33 @@ class BitMask:
         found = cls.parse_header(hdr, prefix=_prefix)
         if len(found) == 0:
             raise BitMaskError(
-                f'Header records no bit definitions with the prefix {_prefix}, so its mask '
-                'values cannot be interpreted.'
+                f"Header records no bit definitions with the prefix {_prefix}, so its mask "
+                "values cannot be interpreted."
             )
         expected = {cls.bit(key): key for key in cls.all_keys()}
         if found != expected:
             differences = [
-                f'bit {value}: file has {found.get(value, "nothing")!r}, '
-                f'{cls.__name__} has {expected.get(value, "nothing")!r}'
+                f"bit {value}: file has {found.get(value, 'nothing')!r}, "
+                f"{cls.__name__} has {expected.get(value, 'nothing')!r}"
                 for value in sorted(set(found) | set(expected))
                 if found.get(value) != expected.get(value)
             ]
             raise BitMaskError(
-                f'Bit definitions in the file do not match {cls.__name__}: '
-                + '; '.join(differences)
-                + '.  Mask values written under different definitions mean different things.'
+                f"Bit definitions in the file do not match {cls.__name__}: "
+                + "; ".join(differences)
+                + ".  Mask values written under different definitions mean different things."
             )
-        keyword = f'{_prefix}H'
+        keyword = f"{_prefix}H"
         if keyword in hdr and hdr[keyword] != cls.fingerprint():
             warnings.warn(
-                f'The bit names in the file match {cls.__name__}, but its fingerprint '
-                f'({keyword} = {hdr[keyword]!r}) does not match {cls.fingerprint()!r}: at least '
-                'one bit description has changed since the file was written.  Check that '
-                'each bit still means what it did.',
-                BitMaskWarning, stacklevel=2
+                f"The bit names in the file match {cls.__name__}, but its fingerprint "
+                f"({keyword} = {hdr[keyword]!r}) does not match {cls.fingerprint()!r}: at least "
+                "one bit description has changed since the file was written.  Check that "
+                "each bit still means what it did.",
+                BitMaskWarning,
+                stacklevel=2,
             )
+
 
 class BitMaskArray:
     """
@@ -950,17 +955,19 @@ class BitMaskArray:
     def __init__(self, shape, asuint=False):
         if type(self).bitmask is None:
             raise BitMaskCodingError(
-                f'{type(self).__name__} does not declare a bitmask, so its values have no '
-                'meaning.  Set the bitmask class attribute to a BitMask subclass.'
+                f"{type(self).__name__} does not declare a bitmask, so its values have no "
+                "meaning.  Set the bitmask class attribute to a BitMask subclass."
             )
         if isinstance(shape, np.ndarray):
             if not np.issubdtype(shape.dtype, np.integer):
                 raise BitMaskError(
-                    f'A mask array must have an integer type, not {shape.dtype}.'
+                    f"A mask array must have an integer type, not {shape.dtype}."
                 )
             self.mask = shape
         else:
-            self.mask = np.zeros(shape, dtype=type(self).bitmask.minimum_dtype(asuint=asuint))
+            self.mask = np.zeros(
+                shape, dtype=type(self).bitmask.minimum_dtype(asuint=asuint)
+            )
 
     def __getattr__(self, name):
         """
@@ -972,7 +979,7 @@ class BitMaskArray:
         bitmask = type(self).bitmask
         if bitmask is not None and name in bitmask.bits:
             return bitmask.flagged(self.mask, flag=name)
-        raise AttributeError(f'{type(self).__name__} has no attribute {name!r}.')
+        raise AttributeError(f"{type(self).__name__} has no attribute {name!r}.")
 
     def __getitem__(self, item):
         """
@@ -1018,7 +1025,9 @@ class BitMaskArray:
         :class:`numpy.ndarray`
             True where any of the selected bits is set.
         """
-        return type(self).bitmask.flagged(self.mask, flag=flag, exclude=exclude, and_not=and_not)
+        return type(self).bitmask.flagged(
+            self.mask, flag=flag, exclude=exclude, and_not=and_not
+        )
 
     def turn_on(self, flag, select=None):
         """
