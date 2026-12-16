@@ -72,7 +72,8 @@ uv manages this project's packaging and environment.
   | Format the code | `uv run ruff format` |
   | Lint the code | `uv run ruff check` |
   | Run Python | `uv run python ...` |
-  | Add or remove a dependency | `uv add <pkg>`, `uv remove <pkg>` (dev tools: `--dev`) |
+  | Run the tests as CI does | `uv run tox` (see below) |
+  | Add or remove a dependency | `uv add <pkg>`, `uv remove <pkg>` (dev tools: `--dev`; test dependencies: `--group test`) |
   | Sync `.venv` with `uv.lock` explicitly | `uv sync` |
   | Build the sdist and wheel | `uv build` |
 
@@ -82,17 +83,24 @@ uv manages this project's packaging and environment.
 - **`uv sync` is exact; `uv run` is not.** `uv sync` removes anything not in the selected
   groups and extras, while `uv run` only adds what is missing. By default both install the
   `dev` group but no extras.
-- **Test the dependency floors** with the lowest versions that `pyproject.toml` allows, in a
-  throwaway environment, on Python 3.12 (numpy 2.0 has no wheels for 3.13):
+- **tox runs the tests the way CI does,** each Python version in its own environment
+  (under `.tox/`), installed from the version ranges in `pyproject.toml`, not from `uv.lock`.
+  `tox.ini` is cut down from astropy's and keeps its environment names:
 
-  ```
-  UV_PROJECT_ENVIRONMENT=<scratch dir> uv run --python 3.12 --resolution lowest-direct pytest
-  git checkout -- uv.lock
-  ```
+  | Environment | What it runs |
+  |---|---|
+  | `py312-test`, `py313-test`, `py314-test` | The tests on that Python, with the newest allowed versions |
+  | `py312-test-oldestdeps` | The tests with the oldest allowed version of every dependency, direct or not; warnings stay warnings |
+  | `codestyle` | The pre-commit hooks (`ruff check`, `ruff format`) on every file |
 
-  The run rewrites `uv.lock` to the lowest versions, so restore it afterward.
-  `UV_PROJECT_ENVIRONMENT` is set for this one command only, so that `.venv` isn't
-  downgraded.
+  Run them with `uv run tox -e <env>[,<env>...]`, or all of them with `uv run tox`. The
+  oldest run is how the dependency floors are tested: it is on Python 3.12 because numpy 2.0
+  has no wheels for 3.13. Every Python in the list must be installed (Homebrew); tox doesn't
+  download one.
+- **CI** (`.github/workflows/ci_workflows.yml`, cut down from astropy's) runs those
+  environments on every push to `main` and every pull request, on Linux, plus `py314-test` on
+  macOS and Windows, through the same OpenAstronomy workflow as astropy. Keep the workflow and
+  `tox.ini` in step: a new environment goes in both.
 
 - `.python-version` pins the development interpreter (3.13) to a Homebrew Python. Don't let uv
   download its own Python builds: pass `--no-python-downloads`, or set
@@ -229,8 +237,9 @@ Code ported from `dc3` is brought into line with these conventions as it is move
 - **Write the tests in astropy's style,** so that `tests/test_bitmask.py` can be copied into
   `astropy/nddata/tests/` with only its imports changed. Compare arrays with
   `numpy.testing.assert_array_equal`, and give `pytest.raises` and `pytest.warns` a `match`.
-  Astropy runs its tests with warnings turned into errors, so the tests must also pass with
-  `uv run pytest -W error`.
+  As in astropy, the pytest configuration turns warnings into errors (`filterwarnings`); a
+  test that expects a warning catches it with `pytest.warns`. Only the oldest-dependencies
+  run lets warnings be warnings.
 - **Every `assert` in a test carries a message describing the expected behavior.** A bare
   assertion reports only that a comparison failed. The message is what tells the next reader
   what was supposed to happen. With `assert_array_equal`, pass the message as `err_msg`.

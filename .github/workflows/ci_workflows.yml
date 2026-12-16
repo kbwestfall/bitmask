@@ -1,0 +1,67 @@
+# Cut down from astropy's .github/workflows/ci_workflows.yml (astropy main, 2026-12-15).
+# The jobs run the tox environments in tox.ini through the same OpenAstronomy workflow,
+# pinned to the same commit.
+name: CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+    - main
+    - 'v*'
+    tags:
+    - '*'
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  codestyle:
+    name: Code style
+    uses: OpenAstronomy/github-actions-workflows/.github/workflows/tox.yml@1285b95e32c783cfa40eb2ffbd6ca4cd023fb884  # v3.2.2
+    with:
+      setenv: |
+        PY_COLORS: "1"
+      submodules: false
+      coverage: ''
+      # pre-commit, not pytest: the pytest flags would replace pre-commit's arguments.
+      pytest: false
+      envs: |
+        # The workflow always passes "--" to tox, which empties tox.ini's default
+        # arguments, so they're given here; a bare "pre-commit run" checks nothing.
+        - name: Code style checks with pre-commit
+          linux: codestyle
+          posargs: --color always --all-files --show-diff-on-failure
+
+  tests:
+    uses: OpenAstronomy/github-actions-workflows/.github/workflows/tox.yml@1285b95e32c783cfa40eb2ffbd6ca4cd023fb884  # v3.2.2
+    with:
+      setenv: |
+        PY_COLORS: "1"
+      submodules: false
+      coverage: ''
+
+      envs: |
+        - name: Python 3.12
+          linux: py312-test
+
+        - name: Python 3.13
+          linux: py313-test
+
+        - name: Python 3.14
+          linux: py314-test
+
+        - name: Python 3.12 with oldest supported version of all dependencies
+          linux: py312-test-oldestdeps
+
+        - name: Python 3.14 (Windows)
+          windows: py314-test
+
+        - name: Python 3.14 (MacOS X)
+          macos: py314-test
+          runs-on: macos-latest

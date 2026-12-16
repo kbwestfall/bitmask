@@ -14,6 +14,9 @@ All notable changes to `bitmask` are recorded here. Versions are git tags; see
 - Moved the exceptions into the `bitmask.bitmask` module; `bitmask.exceptions`
   no longer exists.
 - Adopted astropy's code style, checked by `ruff check` and `ruff format`.
+- Added CI on GitHub Actions, run through tox as in astropy: the tests on
+  Python 3.12–3.14, at the oldest supported dependencies, and on macOS and
+  Windows, plus the style checks.
 - Added the BSD 3-Clause license.
 - Added usage documentation to `README.md`, with its examples run as doctests.
 - Fixed: the limit of 64 bits is now checked when a `BitMask` subclass is

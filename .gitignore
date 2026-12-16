@@ -6,6 +6,10 @@ dist/
 wheels/
 *.egg-info
 
+# tox environments, and the directories the tests run in
+.tox/
+.tmp/
+
 # Written by setuptools_scm at build time
 src/bitmask/version.py
 

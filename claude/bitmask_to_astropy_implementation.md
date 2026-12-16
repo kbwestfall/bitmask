@@ -33,6 +33,7 @@ Started 2026-12-15, from commit `0f4c7cb`.
 | 5. Licensing | Done; awaiting commit |
 | 6. `AGENTS.md` | Done; awaiting commit |
 | 7. Keeping things running | Ongoing |
+| 8. Continuous integration (added; D12) | Done locally; awaiting commit and first CI run |
 
 ### Item 1: formatting and linting
 
@@ -207,8 +208,154 @@ note. `license-files = ["LICENSE.md", "licenses/*"]` already ships the new file.
 - The floors (D8): 236 passed with numpy 2.0.0 and astropy 6.1.0 on Python 3.12, with
   `-W error`.
 
-**Left open.** `pyproject.toml` still has the placeholder `description = "Add your
-description here"`. The plan doesn't mention it; it should be filled in before the first tag.
+**Left open, now closed.** `pyproject.toml` had the placeholder `description = "Add your
+description here"`, which the plan doesn't mention. The user has since filled it in.
+
+### Item 8 (added): continuous integration
+
+**Why it was added (D12).** The plan has no CI. The user asked for GitHub Actions that run
+the tests on every supported Python version, modeled on astropy's CI, to simplify the
+eventual move. It belongs in Phase 0:
+- it is a convention adopted from astropy;
+- it checks the floors that item 3 set, on every push, instead of relying on someone running
+  the D8 command;
+- it is then in place for Phases 1–3, which rewrite most of the code.
+
+Phase 5 needs no CI of its own, because astropy's CI takes over there.
+
+**How astropy does it** (astropy `main`, `4570def0d4`):
+- **The test runs are defined in `tox.ini`.** Astropy uses tox with the `tox-uv` plugin, and
+  an environment's name lists its settings: `py312-test-oldestdeps` means Python 3.12, the
+  test dependencies, and the oldest allowed versions of everything.
+- **The workflow is short.** `.github/workflows/ci_workflows.yml` calls OpenAstronomy's shared
+  `tox.yml` workflow (`v3.2.2`, pinned by commit), and lists which environments to run on
+  which operating systems. The shared workflow installs uv, and checks out the full git
+  history (`fetch-depth: 0`), which `setuptools_scm` needs.
+- **The oldest-dependencies run** uses `uv_resolution = lowest`, which also lowers the
+  dependencies' own dependencies, and doesn't treat warnings as errors.
+- **Tests run from `.tmp/{envname}`,** so they test the installed package, not the source
+  tree.
+- **Code style** is checked by pre-commit.ci, a GitHub app outside the workflows.
+
+**Decisions** (the user, 2026-12-16):
+1. **The test dependencies go in a `test` dependency group,** which `dev` includes
+   (`{include-group = "test"}`), not in a `test` extra as in astropy. Tox installs them with
+   `dependency_groups = test`. The test dependencies don't move to astropy, so matching
+   astropy here gains nothing, and the published package stays free of extras.
+2. **Code style is checked by a `codestyle` tox environment** that runs pre-commit, as a CI
+   job. pre-commit.ci, which is an external service, may be added later. `pre-commit` is
+   installed by tox for that environment only, so D6 still holds: it isn't a project
+   dependency.
+3. **Six test jobs:**
+   - Python 3.12, 3.13 and 3.14 on Linux;
+   - Python 3.12 with the oldest dependencies, on Linux;
+   - Python 3.14 on macOS;
+   - Python 3.14 on Windows.
+
+   Left out:
+   - a weekly scheduled run;
+   - a run against the development versions of numpy and astropy (it needs the nightly
+     indexes);
+   - Python 3.15 (in astropy's environment list but not in its CI);
+   - coverage and Codecov, the ARM run, and the stub, typing, build and publish jobs.
+4. **The oldest run uses astropy's `lowest` resolution.** If that fails, it falls back to
+   `lowest-direct`, which is recorded as a deviation, rather than adding minimum versions for
+   packages that aren't direct dependencies.
+5. **`tox` and `tox-uv` join the `dev` group,** so that the same environments run locally
+   with `uv run tox -e <env>`. `tox-uv` is the plugin that makes tox use uv, and is what
+   provides `uv_resolution`.
+
+
+**What was done.**
+- `pyproject.toml`: a `test` group (`pytest>=9.2.0`); `dev` includes it and adds `ruff`,
+  `tox>=4.69.1` and `tox-uv>=1.39.3` (added with `uv add --dev`). `uv.lock` was regenerated.
+- `tox.ini`, cut down from astropy's: the environments `py{312,313,314}-test{,-oldestdeps}`
+  and `codestyle`. Astropy's comments are kept where they still apply.
+- `.github/workflows/ci_workflows.yml`: a `codestyle` job and a `tests` job with the six
+  environments, both through OpenAstronomy's `tox.yml` at astropy's pinned commit
+  (`1285b95`, `v3.2.2`). Astropy's `initial_checks` job is dropped, since its only step is
+  for `astropy/astropy`. Its `lowest-tree-check` job and its `ARCH_ON_CI` and `IS_CRON`
+  variables are dropped too.
+- `.gitignore`: `.tox/` and `.tmp/`.
+- `AGENTS.md`: the tox environments and CI, replacing the D8 command; the test dependency
+  group; warnings as errors through the configuration.
+- `CHANGELOG.md`: one line.
+
+**Results.** Run locally with `uv run tox`, which runs all five environments:
+
+| Environment | numpy | astropy | pyerfa | Result |
+|---|---|---|---|---|
+| `py312-test` | 2.5.5 | 8.0.3 | 2.0.1.5 | 236 passed |
+| `py313-test` | 2.5.5 | 8.0.3 | 2.0.1.5 | 236 passed |
+| `py314-test` | 2.5.5 | 8.0.3 | 2.0.1.5 | 236 passed |
+| `py312-test-oldestdeps` | 2.0.0 | 6.1.0 | 2.0.1.1 | 236 passed |
+| `codestyle` | | | | `ruff check` and `ruff format` pass |
+
+Astropy's `lowest` resolution works, so the decision-4 fallback to `lowest-direct` isn't
+needed. The macOS and Windows jobs can only be checked on GitHub, with the first run.
+
+**Deviations, and why.**
+- **D13. The pytest configuration turns warnings into errors** (`filterwarnings =
+  ["error"]`), as astropy's does. Without it, the `oldestdeps` override in astropy's
+  `tox.ini` would have nothing to override, and the other environments wouldn't treat
+  warnings as errors. Plain `uv run pytest` now does too, which replaces the separate
+  `-W error` check from item 4.
+- **D14. Code style runs as a CI job, through the same OpenAstronomy workflow.** Astropy
+  doesn't do this (it uses pre-commit.ci), so its workflow has no precedent for it, and two
+  settings were needed:
+  - `pytest: false`, because the workflow otherwise passes pytest flags after `--`, which
+    would replace pre-commit's arguments;
+  - `posargs` giving `--all-files` and the rest explicitly, because the workflow always runs
+    `tox -e <env> --`. An empty `--` makes tox drop `tox.ini`'s default arguments, so CI
+    would run a bare `pre-commit run`, which checks nothing in a fresh checkout and passes.
+
+    This was found by running `uv run tox -e codestyle --` locally.
+
+  `tox.ini`'s `codestyle` environment stays as astropy has it.
+- **D15. The `tox` and `tox-uv` floors are the installed versions** (4.69.1 and 1.39.3),
+  which `uv add` wrote and which have been tested, not astropy's (4.33 and 1.35). Only
+  development uses them.
+- **D16. `envlist` names the oldest-dependencies run on 3.12 only.** Astropy's
+  `py{...}-test{,-oldestdeps}` pattern also expands to `py313-test-oldestdeps` and
+  `py314-test-oldestdeps`, which try to build numpy 2.0 from source and fail. Astropy's CI
+  never runs them, but a plain `uv run tox` does, so the list names exactly the environments
+  that work.
+
+**Steps (as planned).**
+1. `pyproject.toml`:
+   - a `test` group (`pytest`);
+   - `dev` includes `test` and adds `ruff`, `tox` and `tox-uv`;
+   - floors set as `AGENTS.md` requires, then `uv lock`.
+2. A `tox.ini` cut down from astropy's:
+   - `envlist = py{312,313,314}-test{,-oldestdeps}` and `codestyle`;
+   - `requires` names `tox-uv`;
+   - `changedir = .tmp/{envname}`, with pytest given `{toxinidir}/tests` and
+     `{toxinidir}/README.md`;
+   - `oldestdeps: uv_resolution = lowest`, and the `_PYTEST_FLAGS` override so that
+     warnings stay warnings in that run;
+   - the `codestyle` environment as in astropy.
+3. `.github/workflows/ci_workflows.yml`, astropy's structure cut down:
+   - astropy's triggers, `concurrency` and `permissions: contents: read`;
+   - astropy's `initial_checks` job is dropped, because its only step applies to
+     `astropy/astropy`;
+   - a `tests` job calling the OpenAstronomy workflow at astropy's pinned commit, with the
+     six environments above;
+   - a `codestyle` job that runs the `codestyle` tox environment the same way.
+4. `.gitignore` gets `.tox/` and `.tmp/`.
+5. Check it locally:
+
+   ```
+   uv run tox -e py312-test,py313-test,py314-test,py312-test-oldestdeps,codestyle
+   ```
+
+   Make the decision-4 fallback here if the oldest run fails.
+6. Docs:
+   - `AGENTS.md`: the tox commands, which replace the D8 command for the floors, and the
+     note that CI installs from the version ranges in `pyproject.toml`, not from `uv.lock`;
+   - `CHANGELOG.md`: one line;
+   - this log: results and any further deviations.
+7. The user pushes, and the first GitHub run is checked. This is the one step that can't be
+   verified locally.
 
 ## Deviations from the plan
 
@@ -225,3 +372,8 @@ description here"`. The plan doesn't mention it; it should be filled in before t
 | D9 | 0 | 4 | Test license comment points to `LICENSE.md`; changes in Phase 5 | Phase 5 |
 | D10 | 0 | 4 | `recwarn` checks kept for "no warning" tests | Done |
 | D11 | 0 | 6 | `AGENTS.md` records the Phase 0 decisions beyond the plan's list | Done |
+| D12 | 0 | 8 | Item added: CI with tox and GitHub Actions, modeled on astropy's | Done |
+| D13 | 0 | 8 | `filterwarnings = ["error"]` in the pytest configuration | Done |
+| D14 | 0 | 8 | Code style runs as a CI job, with `pytest: false` and explicit arguments | Done |
+| D15 | 0 | 8 | `tox` and `tox-uv` floors at the installed versions, not astropy's | Done |
+| D16 | 0 | 8 | `envlist` names the oldest-dependencies run on 3.12 only | Done |

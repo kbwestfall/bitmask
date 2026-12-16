@@ -205,9 +205,17 @@ exclude = ["*.md"]
 testpaths = ["tests", "README.md"]
 addopts = "--doctest-glob=README.md"
 doctest_optionflags = "NORMALIZE_WHITESPACE ELLIPSIS"
+# As in astropy, a warning is an error; tox's oldestdeps run turns this off.
+filterwarnings = ["error"]
 
 [dependency-groups]
-dev = [
+# What the tests need; tox installs this group (tox.ini).
+test = [
     "pytest>=9.2.0",
+]
+dev = [
+    { include-group = "test" },
     "ruff>=0.17.7",
+    "tox>=4.69.1",
+    "tox-uv>=1.39.3",
 ]
