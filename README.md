@@ -379,8 +379,10 @@ array([ True, False, False])
 
 The check runs when a mask is made from an array, when `mask.array` is
 replaced, and on integers assigned with `mask[...] = ...`. Writing into
-`mask.array` directly isn't checked. After the warning, undeclared bits are
-ignored: `flagged()` tests only declared bits.
+`mask.array` directly isn't checked, and neither are raw values given to the
+class's methods. After the warning, undeclared bits are ignored: `flagged()`
+tests only declared bits. Whether that is the right behavior is an open
+question; see [Interface choices](#interface-choices).
 
 ### FITS headers
 
@@ -489,7 +491,7 @@ array([[ True, False, False],
 ## Interface choices
 
 These choices are deliberate, and each prevents a mistake that is easy to make
-with raw integer masks.
+with raw integer masks. The last, how undeclared bits count, is still open.
 
 **Bits are named, never compared by value.** A value equals a bit's value only
 when no other bit is set, so testing for equality misses every element with a
@@ -544,19 +546,56 @@ would set it, which a retired bit never is, and flipping an undeclared bit
 would set bits the class says nothing about. So `~` leaves retired and
 undeclared bits as they are, and `~~mask` is always `mask`.
 
-**Undeclared bits are reported once, then ignored.** A mask warns when it's
-given values with undeclared bits (see [Undeclared bits](#undeclared-bits)),
-and after that its methods test only declared bits. Asked for a boolean array,
-though, a mask is True wherever *any* bit is set, since a value with an
-unknown bit is not one to trust. That is what `np.ma.array` and `CCDData` see:
+**Open question: how undeclared bits should count.** This is the one choice
+here with good arguments on both sides, and feedback on it is welcome. A bit
+is undeclared if the class gives no name to its position: a reserved gap, or a
+bit beyond the last. At present:
+
+- a mask instance warns, once, when it's given values with undeclared bits
+  (see [Undeclared bits](#undeclared-bits)), but the class's methods, given
+  raw values, don't warn;
+- `flagged()` and the other methods test only declared bits, so an element
+  whose only set bit is undeclared counts as unflagged;
+- asked for a boolean array, as `np.ma.array` and `CCDData` ask, a mask is
+  True wherever *any* bit is set, declared or not.
+
+So the same values give different answers depending on how they're read:
 
 ```python
 >>> stray.flagged()
 array([ True, False, False])
 >>> np.asarray(stray, dtype=bool)
 array([ True,  True, False])
+>>> PixelBitMask.flagged(np.array([1, 8, 0], dtype=np.uint8))
+array([ True, False, False])
 
 ```
+
+*For ignoring undeclared bits*, as `flagged()` does:
+
+- The class is the definition of the mask. A bit it doesn't name has no
+  meaning to select on, and "any bit" in a selector means any declared bit.
+- A position may be reserved because other software, or a later version of
+  the definition, uses it. Data written under a newer definition, read with
+  an older class, shouldn't suddenly have every such element flagged.
+- The warning tells the user when it happens, and `undeclared()` finds the
+  elements.
+
+*For counting them*, as astropy's `bitfield_to_boolean_mask` does:
+
+- An unknown bit may well mean bad data. Treating the element as good is a
+  failure without an error, the kind a pipeline should never have, and the
+  class's methods don't even warn.
+- Definitions of other people's data are often incomplete, so undeclared
+  bits are common exactly where the user knows least.
+- Code moving from `bitfield_to_boolean_mask` expects every set bit to count,
+  and the boolean conversion already counts them, so `flagged()` disagrees
+  with both.
+
+Possible middle grounds include warning from the class's methods too;
+counting undeclared bits in `flagged()` with no `flag`, but not in explicit
+selections; making the boolean conversion follow `flagged()` instead; or a
+class attribute choosing between ignoring, counting and raising.
 
 ## Migrating from `astropy.nddata.bitmask`
 

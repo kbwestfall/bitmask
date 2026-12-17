@@ -661,6 +661,10 @@ bits, and only a mask that has some pays for a second pass to count them.
   - as decided with the user, the boolean conversion still includes undeclared bits, so
     `np.ma.array(data, mask=mask)` masks elements that `flagged()` ignores. The APE should
     state this with the rest of D30.
+  - **The APE must present how undeclared bits count as an open question** (the user,
+    2026-12-16, after Phase 4), with the arguments on both sides and the possible middle
+    grounds, and ask the astropy community for feedback. `README.md` ("Interface choices")
+    already does.
 - **D36. `info` details:** `'long'` returns None, as before, and adds "(retired)" to a
   retired bit's line; the table's `value` column is `uint64`, so that bit 63 fits; reserved
   positions have no row; an unknown `format` raises `BitMaskError`.
@@ -953,7 +957,7 @@ No questions needed settling before starting: the plan lists what each item cove
 | D32 | 2 | 3 | A `[RETIRED]` description is plain text; `RETIRED_BIT_PREFIX` removed | Done |
 | D33 | 2 | 2 | `bits` declared as a list of `Bit(name, position, description)`; positions required | Done |
 | D34 | 2 | 2 | `nbits`, `max_value` and `minimum_dtype` with gaps | Done |
-| D35 | 2 | 4 | Details of the undeclared-bit check; boolean conversion unchanged | Done; APE to state |
+| D35 | 2 | 4 | Details of the undeclared-bit check; boolean conversion unchanged | Done; APE to ask as an open question |
 | D36 | 2 | 6 | `info` details | Done |
 | D37 | 2 | 7 | `parse` details | Done |
 | D38 | 2 | 2 | Duplicate names and positions refused; `Bit` checks its arguments | Done |
