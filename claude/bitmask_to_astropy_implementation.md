@@ -16,7 +16,7 @@ other path is relative to the top of the repository, where commands are run.
 | 1. Correctness, robustness, the mask instance and selectors | Done; committed as `1eb7505` and `0614a38`; CI passes on GitHub |
 | 2. Definitions and output | Done; committed as `8a9b845`; CI passes on GitHub |
 | 3. Replacing astropy's functions | Done; committed as `141339c`; CI passes on GitHub |
-| 4. Documentation | Done; not yet committed |
+| 4. Documentation | Done; committed as `99bd7df` and `220fd4b`; CI passes on GitHub |
 | 5. The astropy branch | Not started |
 | 6. The APE | Not started |
 
@@ -919,6 +919,69 @@ No questions needed settling before starting: the plan lists what each item cove
 - All five `bitmask_vs_nddata/` scripts run, the four functional ones with `-W error`.
 - `timing.py`: 1.0× of astropy on every row, in two runs.
 
+## Before Phase 5: items to settle
+
+Recorded 2026-12-17, to be picked up when Phase 5 starts.
+
+**Ready.**
+- The astropy fork's `main` was merged with upstream, and Phase 5 works on a `bitmask` branch
+  off it, at `~/Work/packages/astropy/astropy` (`034f9afa2`, 0 commits ahead of or behind
+  upstream `main` when recorded). All astropy development happens on that branch.
+- Upstream hasn't changed `nddata/bitmask.py`, `nddata/tests/test_bitmask.py` or
+  `docs/nddata/bitmask.rst` since the version copied in Phase 3 (`b5d0542379`).
+- The development environment, `~/.virtualenvs/astropy`, was rebuilt from the branch with
+  `pip install -e ".[dev]"` (astropy 9.0.0.dev85, numpy 2.5.5, Python 3.13).
+- The checkout has an untracked `tmp` file of the user's, which stays out of every commit.
+
+**To settle.** Plan §8 was written before D30, so parts of it assume the old design (D30
+lists the items it changed). These follow from that, or from the plan itself:
+1. **The conversion audit is wider.** §8 assumed that numpy would see a mask as boolean by
+   default, so that only explicit integer conversions (`.astype(...)`, `dtype=`) needed
+   auditing. Under D30, `np.asarray(mask)` with no type, and `data[mask]`, raise
+   `BitMaskError`. The audit of `astropy/nddata` must also find conversions without a type
+   and indexing with a mask, and downstream packages (`ccdproc` uses `data[ccd.mask]`) will
+   meet the same errors; the APE must say so.
+2. **Mixed masks in arithmetic with `handle_mask=np.bitwise_or`.** §8's default arithmetic
+   combines two instances of the same class with `bitwise_or` and everything else with
+   `logical_or`. But a user who passes `handle_mask=np.bitwise_or` themselves, with a mask
+   instance on one side and a boolean or integer mask on the other, gets `BitMaskError` from
+   the operator rules of D30 (checked with astropy 8.0.3; an operand with no mask works).
+   Decide whether `NDArithmeticMixin` refuses, falls back to booleans with a warning, or
+   wraps integers.
+3. **The test file names clash.** §9 adds this repository's `tests/test_bitmask.py` "beside
+   astropy's own `test_bitmask.py`", which is the same name. Proposed:
+   `astropy/nddata/tests/test_bitmask_class.py`, or similar.
+4. **New names in `astropy.nddata`.** `astropy/nddata/__init__.py` does
+   `from .bitmask import *`, so `Bit`, `BitMask`, `BitMaskCodingError`, `BitMaskError`,
+   `BitMaskMeta`, `BitMaskWarning`, `BitPlane` and `BitSelector` join the namespace. `Bit` is
+   a generic name there; decide whether to keep it, and the APE should justify the names.
+5. **How undeclared bits count** is an open question for the community (D35), not a Phase 5
+   decision, but Phase 5's `CCDData` changes (`mask_bitmask=` on reading, the boolean
+   conversion) should not settle it by accident.
+
+**To do first: selection strings (D52).** Before Phase 5, and in this repository, so that the
+migration to the astropy branch stays minimal: replace `parse` with the string syntax in
+[`bitmask_selection_rules.md`](bitmask_selection_rules.md) (revision 2, which records the
+decisions of 2026-12-17), and give `BitSelector` what that syntax needs:
+- pixel logic over bit names, with `|`, `&`, `^`, `&!`, `-`, `*` and parentheses, and no
+  precedence: one operator per level of parentheses;
+- the new class methods `all_of` (for `&`) and `odd_of` (for `^`, an odd number of terms), each
+  taking at least two different terms;
+- selectors accepted as terms (sub-expressions) by `any_of`, `all_of`, `odd_of` and `none_of`;
+  lists are still flattened;
+- a selection, or any part of one, that can be shown to select nothing raises, in strings and
+  methods alike (a change in behavior, to be documented);
+- `str(selector)` gives a canonical string that parses back to an equal selector;
+- no integers, `~`, `,` or `+` in strings: a clean break from astropy's syntax, which survives
+  only in the deprecated interface;
+- no new Python operators on selectors; `|` and `select` stay.
+
+Settled during implementation: whether `to_dict` and `select` are extended to nested
+selectors, kept for today's form only, or removed in favor of `parse` and `str()`; and how
+"selects nothing" is proven when a string uses `*`. The README (with quoted strings, and the
+quoting requirement), the migration guide, `bitmask_vs_nddata.md` and its `selection.py`, and
+`CHANGELOG.md` are updated with the code.
+
 ## Deviations from the plan
 
 | # | Phase | Item | Deviation | Status |
@@ -974,3 +1037,4 @@ No questions needed settling before starting: the plan lists what each item cove
 | D49 | 4 | 2 | `bitmask_vs_nddata.md` rewritten in place; script cases updated | Done |
 | D50 | 4 | 1 | Message strings rewrapped to 88 columns | Done |
 | D51 | 4 | — | A `flag` of the wrong type raises `BitMaskError` | Done |
+| D52 | Before 5 | — | Selection strings replace `parse`; `all_of`, `odd_of` and nested selectors | To do before Phase 5 |
