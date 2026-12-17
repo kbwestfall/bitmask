@@ -45,7 +45,7 @@ def selection_tasks():
         ),
         (
             "Same, from a configuration string",
-            "ImageBitMask.flagged(m, flag=ImageBitMask.parse('SATURATED,COSMICRAY'))",
+            "ImageBitMask.flagged(m, flag=ImageBitMask.parse('SATURATED | COSMICRAY'))",
             (
                 "bitfield_to_boolean_mask(m, ignore_flags='~(SATURATED,COSMICRAY)', "
                 "flag_name_map=ImageDQ)"
@@ -71,6 +71,27 @@ def selection_tasks():
                 "bitfield_to_boolean_mask(m, ignore_flags='~SATURATED', flag_name_map=ImageDQ) "
                 "& ~bitfield_to_boolean_mask(m, ignore_flags='~COSMICRAY', flag_name_map=ImageDQ)"
             ),
+        ),
+        (
+            "Same, from a configuration string",
+            "ImageBitMask.flagged(m, flag=ImageBitMask.parse('SATURATED &! COSMICRAY'))",
+            (
+                "bitfield_to_boolean_mask(m, ignore_flags='~SATURATED', flag_name_map=ImageDQ) "
+                "& ~bitfield_to_boolean_mask(m, ignore_flags='~COSMICRAY', flag_name_map=ImageDQ)"
+            ),
+        ),
+        (
+            "Both `SATURATED` and `COSMICRAY`",
+            "ImageBitMask.flagged(m, flag=ImageBitMask.all_of('SATURATED', 'COSMICRAY'))",
+            (
+                "bitfield_to_boolean_mask(m, ignore_flags='~SATURATED', flag_name_map=ImageDQ) "
+                "& bitfield_to_boolean_mask(m, ignore_flags='~COSMICRAY', flag_name_map=ImageDQ)"
+            ),
+        ),
+        (
+            "Any flag except `USER`, from a configuration string",
+            "ImageBitMask.flagged(m, flag=ImageBitMask.parse('* - USER'))",
+            "bitfield_to_boolean_mask(m, ignore_flags='USER', flag_name_map=ImageDQ)",
         ),
         (
             "Good pixels (inverted)",
@@ -113,7 +134,9 @@ def main():
             ours_result, theirs_result
         )
         assert same, f"{task}: the two expressions should select the same pixels"
-        print(f"| {task} | `{ours}` | `{theirs}` | {'yes' if same else 'NO'} |")
+        # A '|' inside a table cell must be escaped in Markdown.
+        cells = [text.replace("|", "\\|") for text in (ours, theirs)]
+        print(f"| {task} | `{cells[0]}` | `{cells[1]}` | {'yes' if same else 'NO'} |")
 
 
 if __name__ == "__main__":

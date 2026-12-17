@@ -138,7 +138,7 @@ def test_retired_bit_can_be_read_and_cleared_but_not_set():
         "flagged_bits did not report a retired bit"
     )
     assert len(ExampleBitMask.unpack(values)) == 4, "unpack left out a retired bit"
-    assert "OLDFLAG" in ExampleBitMask.any_of().to_dict()["any_of"], (
+    assert "OLDFLAG" in str(ExampleBitMask.any_of()), (
         "any_of() with no bits left out a retired bit"
     )
     assert "OLDFLAG" not in ExampleBitMask.keys(), "keys() includes a retired bit"
@@ -431,11 +431,6 @@ def test_flagged_invert():
         err_msg="invert with a none-of part is wrong",
     )
     assert B.flagged(1, flag="CR", invert=True), "invert on a scalar is wrong"
-    assert_array_equal(
-        B.flagged(values, flag=[], invert=True),
-        [True, True, True, True],
-        err_msg="invert of an empty selection is wrong",
-    )
     mask = B(values)
     assert_array_equal(
         mask.flagged(invert=True),
@@ -474,40 +469,7 @@ def test_info_rejects_unknown_format():
         GappedBitMask.info(format="short")
 
 
-@pytest.mark.parametrize(
-    "spec",
-    [
-        "NODATA,COSMICRAY",
-        "NODATA + COSMICRAY",
-        " NODATA|COSMICRAY ",
-        "NODATA,COSMICRAY+NODATA",
-    ],
-)
-def test_parse(spec):
-    """parse() reads names joined by ',', '+' or '|'."""
-    B = GappedBitMask
-    assert B.parse(spec) == B.NODATA | B.COSMICRAY, f"parse({spec!r}) is wrong"
-
-
-@pytest.mark.parametrize(
-    ("spec", "match"),
-    [
-        ("~NODATA", "contains '~'"),
-        ("4,8", "integer 4"),
-        ("0x10", "integer 0x10"),
-        ("", "at least one bit"),
-        ("NODATA,,BLEED", "empty name"),
-        ("NODATA,HOT", "Unrecognized bits"),
-        (12, "string of names"),
-    ],
-)
-def test_parse_rejects(spec, match):
-    """parse() takes names only."""
-    with pytest.raises(BitMaskError, match=match):
-        GappedBitMask.parse(spec)
-
-
-@pytest.mark.parametrize("name", ["parse", "undeclared"])
+@pytest.mark.parametrize("name", ["parse", "undeclared", "all_of", "odd_of"])
 def test_new_methods_are_reserved_names(name):
     """Phase 2's methods cannot be bit names."""
     with pytest.raises(BitMaskCodingError, match=name):
@@ -609,7 +571,7 @@ def test_bit_names_may_use_any_case():
 
 
 @pytest.mark.parametrize(
-    "name", ["flagged", "shape", "array", "any_of", "select", "keys"]
+    "name", ["flagged", "shape", "array", "any_of", "all_of", "keys"]
 )
 def test_bit_names_cannot_replace_bitmask_attributes(name):
     """A bit named like a BitMask attribute would replace it, so it is refused."""
@@ -868,7 +830,7 @@ def test_one_pass_flagged_matches_every_selection():
 
     Over all values of the seven-bit mask, and every pair of an any-of set and
     a none-of set drawn from a few bits, flagged agrees with testing each bit
-    one at a time.
+    one at a time; a pair that can select nothing is refused.
     """
     B = ImageBitMask
     values = np.arange(128, dtype=np.uint8)
@@ -877,6 +839,10 @@ def test_one_pass_flagged_matches_every_selection():
         list(c) for n in range(len(names) + 1) for c in itertools.combinations(names, n)
     ]
     for any_of, none_of in itertools.product(subsets, subsets):
+        if set(any_of) <= set(none_of):
+            with pytest.raises(BitMaskError, match="selects nothing"):
+                BitSelector(B, any_of=any_of, none_of=none_of)
+            continue
         selector = BitSelector(B, any_of=any_of, none_of=none_of)
         expected = np.array(
             [
@@ -1003,11 +969,31 @@ def test_consolidate():
     )
 
 
-def test_writing_methods_refuse_a_none_of_part():
-    """A none-of part says which elements to test, not which bits to change."""
+@pytest.mark.parametrize(
+    "selector",
+    [
+        ExampleBitMask.any_of(ExampleBitMask.CR).none_of(ExampleBitMask.NODATA),
+        ExampleBitMask.all_of("CR", "NODATA"),
+        ExampleBitMask.odd_of("CR", "NODATA"),
+    ],
+)
+def test_writing_methods_refuse_a_selection_that_is_not_a_set(selector):
+    """
+    A none-of part, all_of or odd_of says which elements to test, not which
+    bits to change.
+    """
     B = ExampleBitMask
-    with pytest.raises(BitMaskError, match="none of"):
-        B.turn_on(np.zeros(2, dtype=np.uint8), B.any_of(B.CR).none_of(B.NODATA))
+    with pytest.raises(BitMaskError, match="not a set of bit names"):
+        B.turn_on(np.zeros(2, dtype=np.uint8), selector)
+    with pytest.raises(BitMaskError, match="not a set of bit names"):
+        B.unpack(np.zeros(2, dtype=np.uint8), flag=selector)
+    with pytest.raises(TypeError, match="no single value"):
+        int(selector)
+
+
+def test_writing_methods_need_a_flag():
+    """Setting bits needs the bits named."""
+    B = ExampleBitMask
     with pytest.raises(BitMaskError, match="Name the bits"):
         B.turn_on(np.zeros(2, dtype=np.uint8), None)
 
@@ -1038,9 +1024,9 @@ def test_selector_repr():
     assert repr(B.any_of(B.SATURATED).none_of(B.COSMICRAY)) == (
         "<ImageBitMask.SATURATED: 0b1000, none of COSMICRAY: 0b10000>"
     ), "A selector with a none-of part does not show both parts"
-    assert repr(B.any_of(B.USER).without(B.USER)) == "<ImageBitMask.(no bits): 0b0>", (
-        "An empty selector's repr is wrong"
-    )
+    assert repr(B.any_of(B.all_of(B.SATURATED, B.COSMICRAY), B.BPM)) == (
+        "<ImageBitMask: BPM | (SATURATED & COSMICRAY)>"
+    ), "A nested selector's repr does not give its string"
 
 
 @pytest.mark.parametrize(
@@ -1097,12 +1083,12 @@ def test_selector_pickles():
 
 
 def test_selector_misuse_raises():
-    """Combining across classes, or joining none-of parts, raises TypeError."""
+    """Combining across classes raises TypeError."""
     B = ImageBitMask
     with pytest.raises(TypeError, match="Cannot combine"):
         B.NODATA | OtherBitMask.NODATA
-    with pytest.raises(TypeError, match="none of"):
-        B.any_of(B.SATURATED).none_of(B.USER) | B.BPM
+    with pytest.raises(TypeError, match="not ImageBitMask"):
+        B.all_of(B.NODATA, OtherBitMask.NODATA)
     with pytest.raises(TypeError, match="no single value"):
         int(B.any_of(B.SATURATED).none_of(B.USER))
     with pytest.raises(TypeError, match="not ImageBitMask"):
@@ -1111,33 +1097,14 @@ def test_selector_misuse_raises():
         B.any_of("HOT")
 
 
-def test_chaining_and_select_are_interchangeable():
-    """A chain and the equivalent select() give equal selectors."""
-    B = ImageBitMask
-    chain = (
-        B.any_of(B.SATURATED, B.BPM).without(B.BPM).none_of(B.COSMICRAY).none_of("USER")
-    )
-    from_dict = B.select(
-        any_of=["SATURATED", "BPM"], without="BPM", none_of=["COSMICRAY", "USER"]
-    )
-    assert chain == from_dict, "A chain and select() with the same words differ"
-    assert B.select(**chain.to_dict()) == chain, (
-        "to_dict() did not rebuild the selector"
-    )
-    assert B.select(without="USER") == B.any_of().without(B.USER), (
-        "select() without any_of did not start from every bit"
-    )
-    with pytest.raises(TypeError):
-        B.select(exclude="USER")
-
-
 def test_from_value():
     """A raw integer gives a selector for its bits, refusing undeclared ones."""
     B = ImageBitMask
     assert B.from_value(24) == B.SATURATED | B.COSMICRAY, (
         "from_value read the wrong bits"
     )
-    assert B.from_value(0) == BitSelector(B), "from_value(0) is not an empty selector"
+    with pytest.raises(BitMaskError, match="no bits set"):
+        B.from_value(0)
     with pytest.raises(BitMaskError, match="does not declare"):
         B.from_value(128)
     with pytest.raises(BitMaskError, match="negative"):
@@ -1145,6 +1112,333 @@ def test_from_value():
     assert Full64BitMask.from_value(np.int64(-1)) == Full64BitMask.any_of(
         Full64BitMask.all_keys()
     ), "A negative int64 was not read as its bits"
+
+
+# ----------------------------------------------------------------------
+# Nested selectors and selection strings
+# ----------------------------------------------------------------------
+IMAGE_VALUES = np.arange(128, dtype=np.uint8)
+
+
+def _plane(name):
+    """Return where a bit of ImageBitMask is set in IMAGE_VALUES."""
+    return ((IMAGE_VALUES >> ImageBitMask.bit(name)) & 1).astype(bool)
+
+
+def test_all_of_and_odd_of():
+    """all_of needs every term true; odd_of an odd number, as bitwise ^ does."""
+    B = ImageBitMask
+    sat, cr, bpm = _plane("SATURATED"), _plane("COSMICRAY"), _plane("BPM")
+    assert_array_equal(
+        B.flagged(IMAGE_VALUES, flag=B.all_of(B.SATURATED, B.COSMICRAY)),
+        sat & cr,
+        err_msg="all_of did not select elements with both bits set",
+    )
+    assert_array_equal(
+        B.flagged(IMAGE_VALUES, flag=B.all_of(["SATURATED", "COSMICRAY"])),
+        sat & cr,
+        err_msg="A list given to all_of was not flattened into its terms",
+    )
+    assert_array_equal(
+        B.flagged(IMAGE_VALUES, flag=B.odd_of(B.SATURATED, B.COSMICRAY)),
+        sat ^ cr,
+        err_msg="odd_of of two bits did not select elements with exactly one set",
+    )
+    assert_array_equal(
+        B.flagged(IMAGE_VALUES, flag=B.odd_of("SATURATED", "COSMICRAY", "BPM")),
+        sat ^ cr ^ bpm,
+        err_msg="odd_of of three bits is not their bitwise ^",
+    )
+
+
+B = ImageBitMask
+
+
+@pytest.mark.parametrize(
+    ("selector", "expected"),
+    [
+        (
+            B.any_of(B.all_of("SATURATED", "COSMICRAY"), "BPM"),
+            (_plane("SATURATED") & _plane("COSMICRAY")) | _plane("BPM"),
+        ),
+        (
+            B.all_of(B.SATURATED | B.BPM, "COSMICRAY"),
+            (_plane("SATURATED") | _plane("BPM")) & _plane("COSMICRAY"),
+        ),
+        (
+            B.odd_of("SATURATED", "COSMICRAY").none_of("USER"),
+            (_plane("SATURATED") ^ _plane("COSMICRAY")) & ~_plane("USER"),
+        ),
+        (
+            B.SATURATED.none_of(B.all_of("COSMICRAY", "BPM")),
+            _plane("SATURATED") & ~(_plane("COSMICRAY") & _plane("BPM")),
+        ),
+        (
+            B.SATURATED.none_of("COSMICRAY") | B.BPM,
+            (_plane("SATURATED") & ~_plane("COSMICRAY")) | _plane("BPM"),
+        ),
+        (
+            B.any_of().without("USER").none_of("NODATA"),
+            (IMAGE_VALUES & 0b0111111 != 0) & ~_plane("NODATA"),
+        ),
+    ],
+)
+def test_nested_selectors(selector, expected):
+    """A selector used as a term is a sub-expression, in arrays and scalars."""
+    assert_array_equal(
+        ImageBitMask.flagged(IMAGE_VALUES, flag=selector),
+        expected,
+        err_msg=f"{selector} selected the wrong elements",
+    )
+    assert_array_equal(
+        ImageBitMask.flagged(IMAGE_VALUES, flag=selector, invert=True),
+        ~expected,
+        err_msg=f"{selector} with invert selected the wrong elements",
+    )
+    scalars = [ImageBitMask.flagged(int(v), flag=selector) for v in IMAGE_VALUES]
+    assert_array_equal(
+        scalars, expected, err_msg=f"{selector} gave the wrong scalar results"
+    )
+    assert pickle.loads(pickle.dumps(selector)) == selector, (
+        f"{selector} did not survive pickling"
+    )
+
+
+def test_nested_selectors_are_normalized():
+    """Selectors are put in a canonical form, so equal structures are equal."""
+    B = ImageBitMask
+    assert B.any_of(B.SATURATED | B.BPM, "USER") == B.any_of(
+        "SATURATED", "BPM", "USER"
+    ), "A nested any_of was not flattened"
+    assert B.all_of(B.all_of("SATURATED", "BPM"), "USER") == B.all_of(
+        "SATURATED", "BPM", "USER"
+    ), "A nested all_of was not flattened"
+    assert B.odd_of("COSMICRAY", "SATURATED") == B.odd_of("SATURATED", "COSMICRAY"), (
+        "The order of the terms changed the selector"
+    )
+    assert B.any_of(B.all_of("SATURATED", "BPM")) == B.all_of("SATURATED", "BPM"), (
+        "any_of of a single selector is not that selector"
+    )
+    assert B.SATURATED.none_of("COSMICRAY").none_of("USER") == B.SATURATED.none_of(
+        B.COSMICRAY | B.USER
+    ), "Repeated none_of is not one none_of of all the terms"
+    assert B.all_of("SATURATED", B.BPM | B.USER) != B.any_of(
+        B.all_of("SATURATED", "BPM"), B.all_of("SATURATED", "USER")
+    ), "Equality should compare structure, not the elements selected"
+    assert len({B.all_of("SATURATED", "BPM"), B.all_of("BPM", "SATURATED")}) == 1, (
+        "Equal nested selectors did not hash equally"
+    )
+
+
+@pytest.mark.parametrize(
+    ("build", "match"),
+    [
+        (lambda B: B.all_of("SATURATED"), "at least two different terms"),
+        (
+            lambda B: B.all_of(B.SATURATED | B.COSMICRAY),
+            r"list them: all_of\('SATURATED', 'COSMICRAY'\)",
+        ),
+        (lambda B: B.odd_of(), "at least two terms"),
+        (lambda B: B.all_of("SATURATED", "SATURATED"), "more than once in all_of"),
+        (lambda B: B.odd_of("SATURATED", "BPM", "SATURATED"), "Repeated terms cancel"),
+        (lambda B: B.SATURATED.none_of(B.SATURATED), "selects nothing"),
+        (lambda B: B.SATURATED.none_of(B.any_of()), "selects nothing"),
+        (lambda B: B.any_of(B.USER).without(B.USER), "tests no bits"),
+        (BitSelector, "tests no bits"),
+        (lambda B: B.all_of("SATURATED", "BPM").none_of("BPM"), "selects nothing"),
+        (
+            lambda B: B.any_of("USER", B.SATURATED.none_of("SATURATED")),
+            "selects nothing",
+        ),
+        (lambda B: B.all_of("SATURATED", "BPM").without("BPM"), "set of bit names"),
+        (
+            lambda B: B.SATURATED.without(B.all_of("SATURATED", "BPM")),
+            "not a set of bit names",
+        ),
+    ],
+)
+def test_selections_that_are_refused(build, match):
+    """Malformed selections, and those that select nothing, raise."""
+    with pytest.raises(BitMaskError, match=match):
+        build(ImageBitMask)
+
+
+def test_selects_nothing_is_proven_for_wide_classes():
+    """
+    Bits a selector rejects directly are left out of the proof, so a wide
+    class is still checked when few other bits are involved.
+    """
+    B = Full64BitMask
+    with pytest.raises(BitMaskError, match="selects nothing"):
+        B.parse("(B0 & B1) &! *")
+    assert str(B.parse("(B0 & B1) | (* - B0)")).startswith("B1 | B2 | "), (
+        "A nested selection over 64 bits was not accepted"
+    )
+
+
+@pytest.mark.parametrize(
+    ("spec", "build"),
+    [
+        ("SATURATED", lambda B: B.SATURATED),
+        ("((SATURATED))", lambda B: B.SATURATED),
+        (" SATURATED|COSMICRAY ", lambda B: B.SATURATED | B.COSMICRAY),
+        ("*", lambda B: B.any_of()),
+        ("SATURATED & COSMICRAY", lambda B: B.all_of("SATURATED", "COSMICRAY")),
+        (
+            "SATURATED ^ COSMICRAY ^ BPM",
+            lambda B: B.odd_of("SATURATED", "COSMICRAY", "BPM"),
+        ),
+        (
+            "SATURATED &! COSMICRAY &! USER",
+            lambda B: B.SATURATED.none_of("COSMICRAY", "USER"),
+        ),
+        ("* - USER - NODATA", lambda B: B.any_of().without("USER", "NODATA")),
+        ("* - (USER | NODATA)", lambda B: B.any_of().without("USER", "NODATA")),
+        (
+            "(SATURATED | BPM) &! (COSMICRAY | USER)",
+            lambda B: B.any_of("SATURATED", "BPM").none_of(["COSMICRAY", "USER"]),
+        ),
+        (
+            "(* - USER) &! COSMICRAY",
+            lambda B: B.any_of().without("USER").none_of("COSMICRAY"),
+        ),
+        (
+            "(SATURATED & COSMICRAY) | BPM",
+            lambda B: B.any_of(B.all_of("SATURATED", "COSMICRAY"), "BPM"),
+        ),
+        (
+            "(SATURATED | BPM) & COSMICRAY",
+            lambda B: B.all_of(B.SATURATED | B.BPM, "COSMICRAY"),
+        ),
+        (
+            "SATURATED &! (COSMICRAY & BPM)",
+            lambda B: B.SATURATED.none_of(B.all_of("COSMICRAY", "BPM")),
+        ),
+        (
+            "(SATURATED &! COSMICRAY) | BPM",
+            lambda B: B.any_of(B.SATURATED.none_of("COSMICRAY"), "BPM"),
+        ),
+    ],
+)
+def test_parse(spec, build):
+    """parse() builds the selector the equivalent methods build."""
+    B = ImageBitMask
+    selector = B.parse(spec)
+    assert selector == build(B), f"parse({spec!r}) is wrong"
+    assert B.parse(str(selector)) == selector, f"str() of {spec!r} did not round-trip"
+
+
+def test_parse_names_retired_bits():
+    """Retired bits can be named, and * includes them."""
+    B = ExampleBitMask
+    assert B.parse("OLDFLAG") == B.OLDFLAG, "A retired bit could not be named"
+    assert B.parse("* - OLDFLAG") == B.any_of(B.keys()), (
+        "* did not include the retired bit"
+    )
+
+
+@pytest.mark.parametrize(
+    ("spec", "canonical"),
+    [
+        ("COSMICRAY | SATURATED", "SATURATED | COSMICRAY"),
+        ("SATURATED &! COSMICRAY &! USER", "SATURATED &! (COSMICRAY | USER)"),
+        ("BPM | (COSMICRAY & SATURATED)", "BPM | (SATURATED & COSMICRAY)"),
+        ("(SATURATED & COSMICRAY) | BPM", "BPM | (SATURATED & COSMICRAY)"),
+        ("(SATURATED | BPM) &! COSMICRAY", "(BPM | SATURATED) &! COSMICRAY"),
+        ("* - USER", "NODATA | BPM | MINCOUNTS | SATURATED | COSMICRAY | NOTFINITE"),
+    ],
+)
+def test_selector_str_is_canonical(spec, canonical):
+    """str() writes names in bit order, before parts, with one none-of part."""
+    assert str(ImageBitMask.parse(spec)) == canonical, (
+        f"str() of {spec!r} is not canonical"
+    )
+
+
+@pytest.mark.parametrize(
+    ("spec", "match"),
+    [
+        ("SATURATED | BPM & USER", "mixed without parentheses"),
+        ("SATURATED &! COSMICRAY | BPM", "mixed without parentheses"),
+        ("* - USER | BPM", "mixed without parentheses"),
+        ("(SATURATED & BPM) - BPM", "removes bits from a set of bit names"),
+        ("SATURATED - (BPM &! USER)", "not a set of bit names"),
+        ("SATURATED & SATURATED", "more than once"),
+        ("SATURATED &! *", "selects nothing"),
+        ("SATURATED & ! COSMICRAY", r"Did you mean '&!' \(no space\)"),
+        ("SATURATED ! COSMICRAY", r"Did you mean '&!' \(no space\)"),
+        ("~SATURATED", "no unary operators"),
+        ("SATURATED &~ BPM", "no unary operators"),
+        ("SATURATED, COSMICRAY", r"Join bit names with '\|'"),
+        ("SATURATED + COSMICRAY", r"Join bit names with '\|'"),
+        ("SATURATED | 16", "by name, not by value"),
+        ("0x10", "by name, not by value"),
+        ("saturated", "Unrecognized bits"),
+        ("SATURATED COSMICRAY", "operator is needed"),
+        ("SATURATED |", "it ends where"),
+        ("(SATURATED", "never closed"),
+        ("SATURATED)", "no matching"),
+        ("()", "appears where"),
+        ("", "check that it was quoted"),
+        ("  ", "check that it was quoted"),
+        (12, "given as a string"),
+    ],
+)
+def test_parse_rejects(spec, match):
+    """parse() refuses malformed strings, with a hint at the likely mistake."""
+    with pytest.raises(BitMaskError, match=match):
+        ImageBitMask.parse(spec)
+
+
+def _random_selection(rng, depth):
+    """
+    Return a random selection string over the bits of ImageBitMask, and where
+    numpy's logical operators on the bit planes say it is met.
+    """
+    if depth == 0 or rng.random() < 0.3:
+        name = str(rng.choice(ImageBitMask.keys()))
+        return name, _plane(name)
+    operation = str(rng.choice(["|", "&", "^", "&!"]))
+    parts = [_random_selection(rng, depth - 1) for _ in range(rng.integers(2, 4))]
+    arrays = [array for _, array in parts]
+    if operation == "&!":
+        expected = arrays[0] & ~np.logical_or.reduce(arrays[1:])
+    else:
+        combine = {"|": np.logical_or, "&": np.logical_and, "^": np.logical_xor}
+        expected = combine[operation].reduce(arrays)
+    return "(" + f" {operation} ".join(text for text, _ in parts) + ")", expected
+
+
+def test_parse_agrees_with_pixel_logic():
+    """
+    A string selects what its expression gives on the bit planes.
+
+    For random strings, every accepted one selects exactly the elements that
+    numpy's logical operators on the planes select, and parses back from its
+    str(); a refused one is refused for one of the documented reasons.
+    """
+    rng = np.random.default_rng(seed=20261217)
+    accepted = 0
+    for _ in range(500):
+        spec, expected = _random_selection(rng, 3)
+        try:
+            selector = ImageBitMask.parse(spec)
+        except BitMaskError as error:
+            assert any(
+                reason in str(error)
+                for reason in ("selects nothing", "more than once", "two different")
+            ), f"{spec!r} was refused for an unexpected reason: {error}"
+            continue
+        accepted += 1
+        assert_array_equal(
+            ImageBitMask.flagged(IMAGE_VALUES, flag=selector),
+            expected,
+            err_msg=f"{spec!r} selected the wrong elements",
+        )
+        assert ImageBitMask.parse(str(selector)) == selector, (
+            f"str() of {spec!r} did not round-trip"
+        )
+    assert accepted > 250, f"Only {accepted} of 500 random strings were accepted"
 
 
 # ----------------------------------------------------------------------
@@ -2108,7 +2402,7 @@ B = ImageBitMask
         ),
         (
             {"ignore_flags": "SATURATED,COSMICRAY", "flag_name_map": IMAGE_DQ},
-            B.select(without=["SATURATED", "COSMICRAY"]),
+            B.parse("* - (SATURATED | COSMICRAY)"),
             False,
         ),
         (

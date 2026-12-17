@@ -65,7 +65,7 @@ Selecting bits
 
 Bits are always referred to by name, never by value.  A method's ``flag``
 argument takes a name, a list of names, or a :class:`BitSelector`, built from
-the bit attributes or from a dictionary:
+the bit attributes and methods, or parsed from a selection string:
 
 .. code-block:: python
 
@@ -73,7 +73,8 @@ the bit attributes or from a dictionary:
     B.SATURATED | B.COSMICRAY  # either bit
     B.any_of().without(B.NODATA)  # any bit except NODATA
     B.any_of(B.SATURATED).none_of(B.COSMICRAY)  # SATURATED, but no cosmic ray
-    B.select(any_of=["SATURATED"], none_of="COSMICRAY")  # the same
+    B.all_of(B.SATURATED, B.COSMICRAY)  # both bits
+    B.parse("(* - NODATA) &! COSMICRAY")  # any bit but NODATA, no cosmic ray
 
 Masks as data
 -------------
@@ -149,9 +150,11 @@ deprecated functions of :mod:`astropy.nddata.bitmask` are at the end of this
 module; ``README.md`` pairs each with its replacement.
 """
 
+import functools
 import hashlib
 import json
 import numbers
+import operator
 import re
 import textwrap
 import types
@@ -469,14 +472,218 @@ def _selector_operand_error(operation):
     )
 
 
+def _any_set(values, combined):
+    """
+    Determine where any of the bits of a combined value is set.
+
+    Parameters
+    ----------
+    values : int, :class:`numpy.integer`, :class:`numpy.ndarray`
+        The mask values.
+    combined : int, :class:`numpy.integer`
+        The bits to test, typed to match ``values``.
+
+    Returns
+    -------
+    bool, :class:`numpy.bool`, :class:`numpy.ndarray`
+        True where any of the bits is set.
+    """
+    if not isinstance(values, np.ndarray):
+        return (values & combined) != 0
+    # NOTE: Writing the bitwise AND straight into a boolean array casts each
+    # result to True where it is non-zero, in one pass with no integer
+    # temporary.  This is numpy-specific (out= and casting=), and is what
+    # astropy's bitfield_to_boolean_mask does.
+    out = np.empty(values.shape, dtype=bool)
+    np.bitwise_and(values, combined, out=out, casting="unsafe")
+    return out
+
+
+def _and_not(selected, rejected):
+    """
+    Combine a selection with a rejection: true where the first is true and the
+    second is not.
+
+    Parameters
+    ----------
+    selected : bool, :class:`numpy.bool`, :class:`numpy.ndarray`
+        The selection.  A boolean array is changed in place.
+    rejected : bool, :class:`numpy.bool`, :class:`numpy.ndarray`
+        The rejection, with the same shape.
+
+    Returns
+    -------
+    bool, :class:`numpy.bool`, :class:`numpy.ndarray`
+        The combination.
+    """
+    if isinstance(selected, np.ndarray):
+        selected &= ~rejected
+        return selected
+    return selected and not rejected
+
+
+def _term_string(term):
+    """
+    Return one term of a selector as it appears in a selection string.
+
+    Parameters
+    ----------
+    term : str, :class:`BitSelector`
+        A bit name, or a selector used as a term.
+
+    Returns
+    -------
+    str
+        The name, or the selector's string in parentheses.
+    """
+    return term if isinstance(term, str) else f"({term})"
+
+
+def _term_sort_key(bitmask, term):
+    """
+    Return the key that puts the terms of a selector in their canonical order.
+
+    Bit names come first, in bit order, followed by selectors, in the order of
+    their strings.
+
+    Parameters
+    ----------
+    bitmask : type
+        The :class:`BitMask` subclass of the selector.
+    term : str, :class:`BitSelector`
+        A bit name, or a selector used as a term.
+
+    Returns
+    -------
+    tuple
+        The sort key.
+    """
+    if isinstance(term, str):
+        return (0, bitmask.bit(term), "")
+    return (1, 0, str(term))
+
+
+def _normalized_terms(bitmask, kind, items):
+    """
+    Return the terms of a selector in canonical form.
+
+    Iterables are flattened into separate terms.  A selector used as a term
+    with no "none of" part is replaced by its own terms if it combines them in
+    the same way (``A | (B | C)`` is ``A | B | C``) or has only one.  Repeated
+    terms are dropped, and the rest sorted (see :func:`_term_sort_key`).
+
+    Parameters
+    ----------
+    bitmask : type
+        The :class:`BitMask` subclass of the selector.
+    kind : {"any", "all", "odd"}
+        How the terms are combined.
+    items : str, :class:`BitSelector`, iterable
+        The terms as given.
+
+    Returns
+    -------
+    tuple
+        The terms.
+
+    Raises
+    ------
+    BitMaskError
+        Raised if a name is not a bit of ``bitmask``, or a term is repeated in
+        ``odd_of``, where repeats cancel, or in ``all_of`` so that only one
+        different term is left.
+    TypeError
+        Raised if a selector belongs to another class.
+    """
+    flat = []
+    pending = list(bitmask._terms(items))
+    while len(pending) > 0:
+        term = pending.pop(0)
+        if (
+            isinstance(term, BitSelector)
+            and len(term._none_of) == 0
+            and (term._kind == kind or len(term._terms) == 1)
+        ):
+            pending[0:0] = list(term._terms)
+        else:
+            flat.append(term)
+    unique = list(dict.fromkeys(flat))
+    if kind != "any" and len(unique) < len(flat):
+        repeated = next(term for i, term in enumerate(flat) if term in flat[:i])
+        if kind == "odd":
+            raise BitMaskError(
+                f"{_term_string(repeated)} appears more than once in odd_of().  "
+                "Repeated terms cancel in an odd count, so leave them out."
+            )
+        if len(unique) < 2:
+            raise BitMaskError(
+                f"{_term_string(repeated)} appears more than once in all_of(), which "
+                "needs at least two different terms."
+            )
+    return tuple(sorted(unique, key=lambda term: _term_sort_key(bitmask, term)))
+
+
+def _too_few_terms_error(kind, terms):
+    """
+    Return the error raised when ``all_of`` or ``odd_of`` has one term or none.
+
+    Parameters
+    ----------
+    kind : {"all", "odd"}
+        How the terms were to be combined.
+    terms : tuple
+        The terms given, after normalization.
+
+    Returns
+    -------
+    BitMaskError
+        The error to raise.
+    """
+    method = f"{kind}_of"
+    if len(terms) == 0:
+        return BitMaskError(f"{method}() needs at least two terms.")
+    term = terms[0]
+    message = (
+        f"{method}() needs at least two different terms, but was given only "
+        f"{_term_string(term)}, which is a selection by itself."
+    )
+    if isinstance(term, BitSelector) and term._is_set():
+        listed = ", ".join(repr(name) for name in term._terms)
+        message += f"  To combine its bits, list them: {method}({listed})."
+    return BitMaskError(message)
+
+
+def _rebuild_selector(bitmask, kind, terms, none_of):
+    """
+    Rebuild a pickled selector.
+
+    Parameters
+    ----------
+    bitmask : type
+        The :class:`BitMask` subclass of the selector.
+    kind : {"any", "all", "odd"}
+        How the terms are combined.
+    terms : tuple
+        The terms.
+    none_of : tuple
+        The terms of the "none of" part.
+
+    Returns
+    -------
+    :class:`BitSelector`
+        The selector.
+    """
+    return BitSelector._create(bitmask, kind, terms, none_of=none_of)
+
+
 class BitSelector:
     """
     A selection of bits of one :class:`BitMask` class.
 
-    A selector says which bits a method tests or sets.  It holds two sets of
-    bit names: an "any of" set, at least one of which must be set, and a
-    "none of" set, none of which may be set.  Selectors are not built
-    directly, but from a mask class:
+    A selector says which elements of a mask a method tests, or which bits it
+    sets.  It is a logical expression over the bits of an element.  Selectors
+    are not built directly, but from a mask class, with its bit attributes and
+    methods, or from a string with :func:`BitMask.parse`:
 
     .. code-block:: python
 
@@ -486,50 +693,134 @@ class BitSelector:
         B.any_of()  # any declared bit
         B.any_of().without(B.USER)  # any declared bit except USER
         B.any_of(B.SATURATED, B.BPM).none_of(B.COSMICRAY)  # ... but no cosmic ray
-        B.select(any_of=["SATURATED", "BPM"], none_of="COSMICRAY")  # the same
+        B.parse("(SATURATED | BPM) &! COSMICRAY")  # the same
+        B.all_of(B.SATURATED, B.COSMICRAY)  # both bits
+        B.odd_of(B.SATURATED, B.COSMICRAY)  # one of them, but not both
         B.from_value(24)  # the bits of a raw value
+
+    A selector holds terms, which are bit names or other selectors, and
+    requires any of them, all of them, or an odd number of them to be true of
+    an element; it may also hold a "none of" part, terms none of which may be
+    true.  A selector that is a plain set of bit names (any of them, with no
+    "none of" part) also says which bits to set, clear or toggle.
+
+    A selector must be able to select something: one that provably selects no
+    element, such as ``B.SATURATED.none_of(B.SATURATED)``, raises
+    :class:`BitMaskError`, since it is almost certainly a mistake.
 
     A selector is deliberately not an integer: comparing or combining it with
     raw mask values (``raw == B.SATURATED``, ``raw & B.SATURATED``) raises
     :class:`TypeError`, since testing a value for equality is a common
-    mistake.  ``int(selector)`` gives the combined value of its bits, for
+    mistake.  ``int(selector)`` gives the combined value of a set of bits, for
     interfacing with other code.
 
-    Two selectors are equal when they belong to the same class and hold the
-    same sets.  A selector is hashable, and pickles by its class and the bit
-    names.
+    ``str(selector)`` gives the selection as a string that
+    :func:`BitMask.parse` reads back into an equal selector.  Two selectors
+    are equal when they belong to the same class and have the same structure,
+    after nested terms combined in the same way are flattened and the terms
+    sorted; ``A & (B | C)`` and ``(A & B) | (A & C)`` select the same elements
+    but are not equal.  A selector is hashable, and pickles by its class and
+    its terms.
 
     Parameters
     ----------
     bitmask : type
         The :class:`BitMask` subclass whose bits are selected.
     any_of : str, :class:`BitSelector`, iterable, optional
-        The bits of which at least one must be set: a name, a selector without
-        a "none of" part, or an iterable of either.
+        The terms of which at least one must be true: bit names, selectors, or
+        iterables of either, which are flattened.
     none_of : str, :class:`BitSelector`, iterable, optional
-        The bits that must not be set, in the same forms.
+        The terms none of which may be true, in the same forms.
 
     Raises
     ------
     BitMaskError
-        Raised if a name is not a bit of ``bitmask``.
+        Raised if a name is not a bit of ``bitmask``, or the selector
+        provably selects nothing.
     TypeError
         Raised if ``bitmask`` is not a :class:`BitMask` subclass, or a
         selector of another class is given.
     """
 
-    __slots__ = ("_any_of", "_bitmask", "_none_of")
+    __slots__ = ("_bitmask", "_kind", "_none_of", "_terms")
 
     # numpy defers every operation with a selector to the selector's own
     # operators, which raise, rather than treating it as an object scalar.
     __array_ufunc__ = None
 
     def __init__(self, bitmask, any_of=(), none_of=()):
+        self._build(bitmask, "any", any_of, none_of)
+
+    @classmethod
+    def _create(cls, bitmask, kind, terms, none_of=()):
+        """
+        Return a selector combining terms in one of the three ways.
+
+        Parameters
+        ----------
+        bitmask : type
+            The :class:`BitMask` subclass whose bits are selected.
+        kind : {"any", "all", "odd"}
+            Whether any of the terms, all of them, or an odd number of them
+            must be true.
+        terms : str, :class:`BitSelector`, iterable
+            The terms.
+        none_of : str, :class:`BitSelector`, iterable, optional
+            The terms none of which may be true.
+
+        Returns
+        -------
+        :class:`BitSelector`
+            The selector.
+        """
+        selector = object.__new__(cls)
+        selector._build(bitmask, kind, terms, none_of)
+        return selector
+
+    def _build(self, bitmask, kind, terms, none_of):
+        """
+        Set up a new selector, in canonical form, and check it.
+
+        Parameters
+        ----------
+        bitmask : type
+            The :class:`BitMask` subclass whose bits are selected.
+        kind : {"any", "all", "odd"}
+            How the terms are combined.
+        terms : str, :class:`BitSelector`, iterable
+            The terms.
+        none_of : str, :class:`BitSelector`, iterable
+            The terms none of which may be true.
+
+        Raises
+        ------
+        BitMaskError
+            Raised if a name is not a bit of ``bitmask``, ``all_of`` or
+            ``odd_of`` has fewer than two different terms, or the selector
+            provably selects nothing.
+        TypeError
+            Raised if ``bitmask`` is not a :class:`BitMask` subclass, or a
+            selector of another class is given.
+        """
         if not isinstance(bitmask, type) or not issubclass(bitmask, BitMask):
             raise TypeError(f"Expected a BitMask subclass, got {bitmask!r}.")
+        terms = _normalized_terms(bitmask, kind, terms)
+        none_of = _normalized_terms(bitmask, "any", none_of)
+        if kind != "any" and len(terms) < 2:
+            raise _too_few_terms_error(kind, terms)
+        if len(terms) == 1 and isinstance(terms[0], BitSelector):
+            # any_of(X) is X, with any "none of" part added to X's own.
+            inner = terms[0]
+            kind, terms = inner._kind, inner._terms
+            none_of = _normalized_terms(bitmask, "any", (inner._none_of, none_of))
+        if len(terms) == 0:
+            raise BitMaskError("The selection tests no bits, so it selects nothing.")
         self._bitmask = bitmask
-        self._any_of = frozenset(bitmask._names(any_of))
-        self._none_of = frozenset(bitmask._names(none_of))
+        self._kind = kind
+        self._terms = terms
+        self._none_of = none_of
+        if self._selects_nothing():
+            raise BitMaskError(f"{self} selects nothing: no element can match it.")
 
     @property
     def bitmask(self):
@@ -538,21 +829,117 @@ class BitSelector:
         """
         return self._bitmask
 
-    def _ordered(self, names):
+    def _is_set(self):
         """
-        Return bit names in bit order.
-
-        Parameters
-        ----------
-        names : iterable
-            Bit names of this selector's class.
+        Determine whether this selector is a plain set of bit names.
 
         Returns
         -------
-        list
-            The names, sorted by bit position.
+        bool
+            True if it requires any of its terms, all of which are bit names,
+            and has no "none of" part.
         """
-        return sorted(names, key=self._bitmask.bit)
+        return (
+            self._kind == "any"
+            and len(self._none_of) == 0
+            and all(isinstance(term, str) for term in self._terms)
+        )
+
+    def _names_used(self):
+        """
+        Return every bit name this selector refers to.
+
+        Returns
+        -------
+        set
+            The names, from its terms and its "none of" part, at any depth.
+        """
+        names = set()
+        for term in (*self._terms, *self._none_of):
+            names |= {term} if isinstance(term, str) else term._names_used()
+        return names
+
+    def _matches(self, values):
+        """
+        Determine where raw mask values meet this selection.
+
+        Parameters
+        ----------
+        values : int, :class:`numpy.integer`, :class:`numpy.ndarray`
+            The values, normalized by :func:`BitMask._values`.
+
+        Returns
+        -------
+        bool, :class:`numpy.bool`, :class:`numpy.ndarray`
+            True where the selection is met.  An array is newly created.
+
+        Raises
+        ------
+        BitMaskError
+            Raised if a bit does not fit in the values' type.
+        """
+        bitmask = self._bitmask
+        names = [term for term in self._terms if isinstance(term, str)]
+        parts = []
+        if len(names) > 0:
+            if self._kind == "any":
+                parts.append(_any_set(values, bitmask._combined_value(names, values)))
+            elif self._kind == "all":
+                combined = bitmask._combined_value(names, values)
+                parts.append((values & combined) == combined)
+            else:
+                parts.extend(
+                    _any_set(values, bitmask._bit_value(name, values)) for name in names
+                )
+        parts.extend(
+            term._matches(values)
+            for term in self._terms
+            if isinstance(term, BitSelector)
+        )
+        combine = {"any": operator.or_, "all": operator.and_, "odd": operator.xor}
+        out = functools.reduce(combine[self._kind], parts)
+        rejected = [term for term in self._none_of if isinstance(term, str)]
+        if len(rejected) > 0:
+            out = _and_not(
+                out, _any_set(values, bitmask._combined_value(rejected, values))
+            )
+        for term in self._none_of:
+            if isinstance(term, BitSelector):
+                out = _and_not(out, term._matches(values))
+        return out
+
+    def _selects_nothing(self):
+        """
+        Determine whether this selector provably selects no element.
+
+        A selector whose terms and "none of" part are all bit names is decided
+        directly.  Any other is evaluated for every combination of the bits
+        it refers to, apart from bits its "none of" part names directly: an
+        element with one of those set is never selected, so they are held at
+        zero.  That decides it when at most 16 bits are left (65,536
+        combinations); a selector with more is accepted unchecked.
+
+        Returns
+        -------
+        bool
+            True if no element can meet the selection.
+        """
+        terms, rejected = set(self._terms), set(self._none_of)
+        if all(isinstance(term, str) for term in (*terms, *rejected)):
+            if self._kind == "all":
+                return len(terms & rejected) > 0
+            # An element with just one tested bit that is not rejected is
+            # selected, by "any" and by "odd" alike.
+            return terms <= rejected
+        names = sorted(self._names_used() - rejected, key=self._bitmask.bit)
+        if len(names) > 16:
+            return False
+        combinations = np.arange(1 << len(names), dtype=np.uint64)
+        values = np.zeros_like(combinations)
+        for index, name in enumerate(names):
+            bit = (combinations >> np.uint64(index)) & np.uint64(1)
+            values |= bit << np.uint64(self._bitmask.bit(name))
+        return not np.any(self._matches(values))
 
     def without(self, *bits):
         """
@@ -560,65 +947,64 @@ class BitSelector:
 
         An element with one of these bits set can still be selected for
         another bit.  To reject elements that have a bit set, use
-        :func:`none_of`.
+        :func:`none_of`.  This works only on a selector that tests any of a
+        set of bit names (with or without a "none of" part), since only there
+        is removing a bit well defined.
 
         Parameters
         ----------
         *bits : str, :class:`BitSelector`, iterable
-            The bits to remove: names, selectors without a "none of" part, or
-            iterables of either.
+            The bits to remove: names, selectors that are plain sets of names,
+            or iterables of either.
 
         Returns
         -------
         :class:`BitSelector`
             The new selector.
+
+        Raises
+        ------
+        BitMaskError
+            Raised if this selector is not a set of bit names, a selector given
+            is not one either, or no bit would be left to test.
         """
+        if self._kind != "any" or not all(isinstance(t, str) for t in self._terms):
+            raise BitMaskError(
+                f"without() removes bits from a set of bit names, which {self} is "
+                "not.  Use none_of() to reject elements where a term is true."
+            )
         removed = set(self._bitmask._names(bits))
-        return BitSelector(
-            self._bitmask, any_of=self._any_of - removed, none_of=self._none_of
+        return BitSelector._create(
+            self._bitmask,
+            "any",
+            [term for term in self._terms if term not in removed],
+            none_of=self._none_of,
         )
 
-    def none_of(self, *bits):
+    def none_of(self, *terms):
         """
-        Return a selector that rejects elements with any of the given bits set.
+        Return a selector that rejects elements where any of the given terms
+        is true.
 
-        An element with one of these bits set is never selected, whatever
+        An element where one of these terms is true is never selected, whatever
         other bits it has.
 
         Parameters
         ----------
-        *bits : str, :class:`BitSelector`, iterable
-            The bits that must not be set: names, selectors without a "none
-            of" part, or iterables of either.
+        *terms : str, :class:`BitSelector`, iterable
+            The terms none of which may be true: bit names, selectors, or
+            iterables of either.  ``none_of("A", "B")`` rejects elements with
+            either bit set, and ``none_of(B.all_of("A", "B"))`` only those with
+            both.
 
         Returns
         -------
         :class:`BitSelector`
             The new selector.
         """
-        added = set(self._bitmask._names(bits))
-        return BitSelector(
-            self._bitmask, any_of=self._any_of, none_of=self._none_of | added
+        return BitSelector._create(
+            self._bitmask, self._kind, self._terms, none_of=(self._none_of, terms)
         )
-
-    def to_dict(self):
-        """
-        Return the dictionary that rebuilds this selector.
-
-        ``bitmask.select(**selector.to_dict())`` returns a selector equal to
-        this one, so a selection can be written to a configuration file.
-
-        Returns
-        -------
-        dict
-            ``any_of``, the list of bits tested, and ``none_of``, the list of
-            bits that must not be set, if there are any.  Both are in bit
-            order.
-        """
-        out = {"any_of": self._ordered(self._any_of)}
-        if len(self._none_of) > 0:
-            out["none_of"] = self._ordered(self._none_of)
-        return out
 
     def _value(self, names):
         """
@@ -640,12 +1026,11 @@ class BitSelector:
         return value
 
     def __int__(self):
-        if len(self._none_of) > 0:
+        if not self._is_set():
             raise TypeError(
-                f"{self!r} has a 'none of' part, so it has no single value.  Use "
-                "to_dict() for its parts."
+                f"{self} is not a set of bit names, so it has no single value."
             )
-        return self._value(self._any_of)
+        return self._value(self._terms)
 
     def __or__(self, other):
         if not isinstance(other, BitSelector):
@@ -655,13 +1040,7 @@ class BitSelector:
                 f"Cannot combine bits of {self._bitmask.__name__} and "
                 f"{other._bitmask.__name__}."
             )
-        if len(self._none_of) > 0 or len(other._none_of) > 0:
-            raise TypeError(
-                "Selectors with a 'none of' part cannot be joined with '|': the "
-                "result could not be held as one set of bits to test and one set to "
-                "reject."
-            )
-        return BitSelector(self._bitmask, any_of=self._any_of | other._any_of)
+        return BitSelector._create(self._bitmask, "any", (self, other))
 
     def __ror__(self, other):
         raise _selector_operand_error("'|'")
@@ -680,7 +1059,8 @@ class BitSelector:
         if isinstance(other, BitSelector):
             return (
                 other._bitmask is self._bitmask
-                and other._any_of == self._any_of
+                and other._kind == self._kind
+                and other._terms == self._terms
                 and other._none_of == self._none_of
             )
         if isinstance(other, (int, np.integer, np.ndarray, BitMask, BitPlane)):
@@ -691,26 +1071,178 @@ class BitSelector:
         return not self == other
 
     def __hash__(self):
-        return hash((self._bitmask, self._any_of, self._none_of))
+        return hash((self._bitmask, self._kind, self._terms, self._none_of))
 
     def __reduce__(self):
         return (
-            BitSelector,
-            (
-                self._bitmask,
-                tuple(self._ordered(self._any_of)),
-                tuple(self._ordered(self._none_of)),
-            ),
+            _rebuild_selector,
+            (self._bitmask, self._kind, self._terms, self._none_of),
         )
 
+    def __str__(self):
+        symbol = {"any": " | ", "all": " & ", "odd": " ^ "}[self._kind]
+        out = symbol.join(_term_string(term) for term in self._terms)
+        if len(self._none_of) == 0:
+            return out
+        if len(self._terms) > 1:
+            out = f"({out})"
+        rejected = " | ".join(_term_string(term) for term in self._none_of)
+        if len(self._none_of) > 1:
+            rejected = f"({rejected})"
+        return f"{out} &! {rejected}"
+
     def __repr__(self):
-        any_of = self._ordered(self._any_of)
-        names = "(no bits)" if len(any_of) == 0 else "|".join(any_of)
-        out = f"<{self._bitmask.__name__}.{names}: {bin(self._value(any_of))}"
+        name = self._bitmask.__name__
+        names_only = all(isinstance(t, str) for t in (*self._terms, *self._none_of))
+        if self._kind != "any" or not names_only:
+            return f"<{name}: {self}>"
+        out = f"<{name}.{'|'.join(self._terms)}: {bin(self._value(self._terms))}"
         if len(self._none_of) > 0:
-            none_of = self._ordered(self._none_of)
-            out += f", none of {'|'.join(none_of)}: {bin(self._value(none_of))}"
+            none_of = "|".join(self._none_of)
+            out += f", none of {none_of}: {bin(self._value(self._none_of))}"
         return out + ">"
+
+
+def _unexpected_token(token, expected):
+    """
+    Describe a token of a selection string that cannot appear where it does.
+
+    Parameters
+    ----------
+    token : str
+        The token.
+    expected : str
+        What was expected instead, for the message.
+
+    Returns
+    -------
+    str
+        The description, with a hint for the mistakes that are likely.
+    """
+    if token == "!":
+        return "'!' is not a valid operator.  Did you mean '&!' (no space)?"
+    if token == "~":
+        return (
+            "'~' is not accepted, since there are no unary operators.  To leave bits "
+            "untested, use '-' (as in '* - USER'); to reject elements that have a "
+            "bit set, use '&!'."
+        )
+    if token in (",", "+"):
+        return (
+            f"{token!r} is not an operator.  Join bit names with '|' to select "
+            "elements with any of them."
+        )
+    if token[0].isdigit():
+        return (
+            f"bits are referred to by name, not by value ({token!r}).  Use "
+            "from_value() for an integer."
+        )
+    return f"{token!r} appears where {expected} was expected."
+
+
+def _parse_term(bitmask, tokens, position):
+    """
+    Read one term of a selection string: a bit name, ``*``, or an expression
+    in parentheses.
+
+    Parameters
+    ----------
+    bitmask : type
+        The :class:`BitMask` subclass whose bits are selected.
+    tokens : list
+        The tokens of the string.
+    position : int
+        The index of the term's first token.
+
+    Returns
+    -------
+    term : str, :class:`BitSelector`
+        A bit name, or a selector.
+    position : int
+        The index of the token after the term.
+
+    Raises
+    ------
+    BitMaskError
+        Raised if the tokens do not form a term.
+    """
+    expected = "a bit name, '*' or '('"
+    if position == len(tokens):
+        raise BitMaskError(f"it ends where {expected} was expected.")
+    token = tokens[position]
+    if token == "(":
+        term, position = _parse_expression(bitmask, tokens, position + 1)
+        if position == len(tokens):
+            raise BitMaskError("a '(' is never closed.")
+        return term, position + 1
+    if token == "*":
+        return bitmask.any_of(), position + 1
+    if token.isidentifier():
+        return token, position + 1
+    raise BitMaskError(_unexpected_token(token, expected))
+
+
+def _parse_expression(bitmask, tokens, position):
+    """
+    Read terms joined by one operator, up to a closing parenthesis or the end.
+
+    Different operators cannot be mixed without parentheses, so that every
+    accepted string reads the same way to every reader.
+
+    Parameters
+    ----------
+    bitmask : type
+        The :class:`BitMask` subclass whose bits are selected.
+    tokens : list
+        The tokens of the string.
+    position : int
+        The index of the expression's first token.
+
+    Returns
+    -------
+    expression : str, :class:`BitSelector`
+        A bit name, if the expression is just one, or a selector.
+    position : int
+        The index of the token after the expression: a ``)``, or the end.
+
+    Raises
+    ------
+    BitMaskError
+        Raised if the tokens do not form an expression, or the selection it
+        describes is refused.
+    """
+    term, position = _parse_term(bitmask, tokens, position)
+    terms = [term]
+    operation = None
+    while position < len(tokens) and tokens[position] != ")":
+        token = tokens[position]
+        if token not in ("|", "&", "^", "&!", "-"):
+            if token.isidentifier() or token in ("*", "("):
+                raise BitMaskError(
+                    f"an operator is needed between {tokens[position - 1]!r} and "
+                    f"{token!r}."
+                )
+            raise BitMaskError(_unexpected_token(token, "an operator"))
+        if operation is not None and token != operation:
+            raise BitMaskError(
+                f"{operation!r} and {token!r} are mixed without parentheses.  Add "
+                "parentheses to say which applies first."
+            )
+        operation = token
+        term, position = _parse_term(bitmask, tokens, position + 1)
+        terms.append(term)
+    if operation is None:
+        return terms[0], position
+    if operation == "|":
+        return bitmask.any_of(*terms), position
+    if operation == "&":
+        return bitmask.all_of(*terms), position
+    if operation == "^":
+        return bitmask.odd_of(*terms), position
+    first = terms[0] if isinstance(terms[0], BitSelector) else bitmask.any_of(terms[0])
+    if operation == "&!":
+        return first.none_of(*terms[1:]), position
+    return first.without(*terms[1:]), position
 
 
 class BitPlane(NDArrayOperatorsMixin):
@@ -1221,7 +1753,7 @@ class BitMaskMeta(type):
 
     def flagged(cls, array, flag=None, invert=False):
         """
-        Determine where any of the selected bits is set, in raw values.
+        Determine where a selection is met, in raw values.
 
         This is the class form; on an instance, ``mask.flagged(flag=...)``
         tests the instance's array.
@@ -1232,20 +1764,19 @@ class BitMaskMeta(type):
             The mask value or values to test.  Anything :func:`numpy.asarray`
             turns into an integer array is accepted.
         flag : str, list, :class:`BitSelector`, optional
-            The bits to test: a name, a list of names or selectors, or a
-            selector, which may also give bits that must not be set.  If None,
-            every declared bit is tested, retired ones included, so the result
-            reports whether a value is flagged at all.  Undeclared bits are
-            never tested.
+            The selection: a name or a list of names or selectors, any of
+            which must be true, or a selector, built from the class or parsed
+            from a string by :func:`parse`.  If None, every declared bit is
+            tested, retired ones included, so the result reports whether a
+            value is flagged at all.  Undeclared bits are never tested.
         invert : bool, optional
             Return where the selection is *not* met instead.
 
         Returns
         -------
         bool, :class:`numpy.ndarray`
-            True where any of the selected bits is set (and, for a selector
-            with a "none of" part, none of those bits is), or the opposite
-            with ``invert``.
+            True where the selection is met (for a list of bits, where any of
+            them is set), or the opposite with ``invert``.
 
         Raises
         ------
@@ -1254,28 +1785,13 @@ class BitMaskMeta(type):
             integers, or a selected bit does not fit in their type.
         """
         values = cls._values(array)
-        selector = cls._selector(flag)
-        if len(selector._any_of) == 0:
+        if flag is None and len(cls.all_keys()) == 0:
             if np.ndim(values) > 0:
                 return np.full(np.shape(values), invert, dtype=bool)
             return invert
-        any_of = cls._combined_value(selector._any_of, values)
-        none_of = cls._combined_value(selector._none_of, values)
-        if not isinstance(values, np.ndarray):
-            out = (values & any_of) != 0
-            if len(selector._none_of) > 0:
-                out = out & ((values & none_of) == 0)
+        out = cls._selector(flag)._matches(values)
+        if not isinstance(out, np.ndarray):
             return out != invert
-        # NOTE: Writing the bitwise AND straight into a boolean array casts
-        # each result to True where it is non-zero, in one pass with no
-        # integer temporary.  This is numpy-specific (out= and casting=), and
-        # is what astropy's bitfield_to_boolean_mask does.
-        out = np.empty(values.shape, dtype=bool)
-        np.bitwise_and(values, any_of, out=out, casting="unsafe")
-        if len(selector._none_of) > 0:
-            rejected = np.empty(values.shape, dtype=bool)
-            np.bitwise_and(values, none_of, out=rejected, casting="unsafe")
-            out &= ~rejected
         if invert:
             np.logical_not(out, out=out)
         return out
@@ -1330,7 +1846,7 @@ class BitMaskMeta(type):
         array : int, array-like
             The mask value or values.  They are not changed.
         flag : str, list, :class:`BitSelector`
-            The bits to set.  A selector may not have a "none of" part, and a
+            The bits to set.  A selector must be a plain set of names, and a
             retired bit cannot be set.
 
         Returns
@@ -1346,7 +1862,7 @@ class BitMaskMeta(type):
         """
         values = cls._values(array)
         selector = cls._writable_selector(flag, allow_retired=False)
-        return values | cls._combined_value(selector._any_of, values)
+        return values | cls._combined_value(selector._terms, values)
 
     def turn_off(cls, array, flag):
         """
@@ -1360,7 +1876,7 @@ class BitMaskMeta(type):
         array : int, array-like
             The mask value or values.  They are not changed.
         flag : str, list, :class:`BitSelector`
-            The bits to clear.  A selector may not have a "none of" part.
+            The bits to clear.  A selector must be a plain set of names.
             Retired bits can be cleared.
 
         Returns
@@ -1376,7 +1892,7 @@ class BitMaskMeta(type):
         """
         values = cls._values(array)
         selector = cls._writable_selector(flag, allow_retired=True)
-        return values & ~cls._combined_value(selector._any_of, values)
+        return values & ~cls._combined_value(selector._terms, values)
 
     def toggle(cls, array, flag):
         """
@@ -1390,7 +1906,7 @@ class BitMaskMeta(type):
         array : int, array-like
             The mask value or values.  They are not changed.
         flag : str, list, :class:`BitSelector`
-            The bits to invert.  A selector may not have a "none of" part,
+            The bits to invert.  A selector must be a plain set of names,
             and a retired bit cannot be toggled, since that could set it.
 
         Returns
@@ -1406,7 +1922,7 @@ class BitMaskMeta(type):
         """
         values = cls._values(array)
         selector = cls._writable_selector(flag, allow_retired=False)
-        return values ^ cls._combined_value(selector._any_of, values)
+        return values ^ cls._combined_value(selector._terms, values)
 
     def consolidate(cls, array, flag, consolidated_flag):
         """
@@ -1455,7 +1971,7 @@ class BitMaskMeta(type):
         array : int, array-like
             The mask value or values.
         flag : str, list, :class:`BitSelector`, optional
-            The bits to unpack.  A selector may not have a "none of" part.
+            The bits to unpack.  A selector must be a plain set of names.
             If None, every declared bit is unpacked, retired ones included.
 
         Returns
@@ -1473,9 +1989,7 @@ class BitMaskMeta(type):
         if flag is None:
             names = cls.all_keys()
         elif isinstance(flag, BitSelector):
-            names = list(
-                cls._writable_selector(flag, allow_retired=True).to_dict()["any_of"]
-            )
+            names = list(cls._writable_selector(flag, allow_retired=True)._terms)
         else:
             names = cls._names(flag)
         return tuple(cls.flagged(values, flag=name) for name in names)
@@ -1821,41 +2335,48 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
     @classmethod
     def any_of(cls, *bits):
         """
-        Return a selector testing whether any of the given bits is set.
+        Return a selector testing whether any of the given terms is true.
+
+        This is ``|`` in a selection string (see :func:`parse`).
 
         Parameters
         ----------
         *bits : str, :class:`BitSelector`, iterable
-            The bits: names, selectors without a "none of" part, or iterables
-            of either.  With none, every declared bit, retired ones included,
-            as :func:`flagged` tests with no ``flag``.
+            The terms: bit names, selectors, or iterables of either, which are
+            flattened.  A selector is one term, so
+            ``any_of(B.all_of("A", "B"), "C")`` is ``(A & B) | C``.  With no
+            terms, every declared bit, retired ones included, as
+            :func:`flagged` tests with no ``flag``.
 
         Returns
         -------
         :class:`BitSelector`
             The selector, which :func:`BitSelector.without` and
             :func:`BitSelector.none_of` refine.
+
+        Raises
+        ------
+        BitMaskError
+            Raised if a name is not a bit of this class, or the class declares
+            no bits.
         """
-        return BitSelector(cls, any_of=cls.all_keys() if len(bits) == 0 else bits)
+        return BitSelector._create(
+            cls, "any", cls.all_keys() if len(bits) == 0 else bits
+        )
 
     @classmethod
-    def select(cls, *, any_of=None, without=None, none_of=None):
+    def all_of(cls, *bits):
         """
-        Return a selector built from keywords, as from a configuration file.
+        Return a selector testing whether all of the given terms are true.
 
-        ``select(any_of=X, without=Y, none_of=Z)`` gives the same selector as
-        ``any_of(X).without(Y).none_of(Z)``, and
-        ``select(**selector.to_dict())`` rebuilds a selector.
+        This is ``&`` in a selection string (see :func:`parse`).
 
         Parameters
         ----------
-        any_of : str, :class:`BitSelector`, list, optional
-            The bits tested, of which at least one must be set.  If None,
-            every declared bit, retired ones included.
-        without : str, :class:`BitSelector`, list, optional
-            Bits removed from those tested.
-        none_of : str, :class:`BitSelector`, list, optional
-            Bits that must not be set.
+        *bits : str, :class:`BitSelector`, iterable
+            The terms, at least two different ones, in the forms
+            :func:`any_of` takes.  ``all_of("SATURATED", "COSMICRAY")`` selects
+            elements with both bits set.
 
         Returns
         -------
@@ -1865,16 +2386,40 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Raises
         ------
         BitMaskError
-            Raised if a name is not a bit of this class.
-        TypeError
-            Raised for an unknown keyword.
+            Raised if a name is not a bit of this class, or there are fewer
+            than two different terms: ``all_of(B.SATURATED | B.COSMICRAY)``
+            has only one, which would select elements with either bit.
         """
-        selector = cls.any_of() if any_of is None else BitSelector(cls, any_of=any_of)
-        if without is not None:
-            selector = selector.without(without)
-        if none_of is not None:
-            selector = selector.none_of(none_of)
-        return selector
+        return BitSelector._create(cls, "all", bits)
+
+    @classmethod
+    def odd_of(cls, *bits):
+        """
+        Return a selector testing whether an odd number of the given terms is
+        true.
+
+        This is ``^`` in a selection string (see :func:`parse`).  For two
+        terms, it selects elements where exactly one is true; for three, where
+        one or all three are, as the bitwise ``^`` does.
+
+        Parameters
+        ----------
+        *bits : str, :class:`BitSelector`, iterable
+            The terms, at least two, none repeated (repeats would cancel), in
+            the forms :func:`any_of` takes.
+
+        Returns
+        -------
+        :class:`BitSelector`
+            The selector.
+
+        Raises
+        ------
+        BitMaskError
+            Raised if a name is not a bit of this class, a term is repeated,
+            or there are fewer than two terms.
+        """
+        return BitSelector._create(cls, "odd", bits)
 
     @classmethod
     def from_value(cls, value):
@@ -1898,8 +2443,9 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Raises
         ------
         BitMaskError
-            Raised if ``value`` is not an integer, is a negative Python
-            ``int``, or has bits set that this class does not declare.
+            Raised if ``value`` is not an integer, is zero (no bits, so it
+            would select nothing), is a negative Python ``int``, or has bits
+            set that this class does not declare.
         """
         if isinstance(value, (bool, np.bool_)) or not isinstance(
             value, (int, np.integer)
@@ -1912,6 +2458,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
             _value += 1 << np.iinfo(value.dtype).bits
         if _value < 0:
             raise BitMaskError(f"{value} is negative, so it is not a set of bits.")
+        if _value == 0:
+            raise BitMaskError("0 has no bits set, so it would select nothing.")
         stray = _value & ~cls.max_value
         undeclared = [n for n in range(stray.bit_length()) if stray >> n & 1]
         if len(undeclared) > 0:
@@ -1919,65 +2467,126 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
                 f"{value} has bits set that {cls.__name__} does not declare: "
                 f"{undeclared}."
             )
-        return BitSelector(
-            cls, any_of=[key for key in cls.all_keys() if _value >> cls.bit(key) & 1]
-        )
+        return cls.any_of([key for key in cls.all_keys() if _value >> cls.bit(key) & 1])
 
     @classmethod
     def parse(cls, spec):
         """
-        Return a selector for bits named in a configuration string.
+        Return the selector described by a selection string.
 
-        The names are joined by ``,``, ``+`` or ``|``, with any spaces around
-        them: ``"SATURATED, COSMICRAY"``.  Only names are accepted.  A
-        selection with ``without`` or ``none_of`` comes from a dictionary,
-        through :func:`select`; a raw integer comes through
-        :func:`from_value`.
+        A selection string is a logical expression over the bits of an
+        element, written with bit names:
+
+        ==========  ==============================================  ============
+        Syntax      Selects elements where                          Method
+        ==========  ==============================================  ============
+        ``A``       bit ``A`` is set                                ``B.A``
+        ``*``       any declared bit is set, retired ones included  ``any_of()``
+        ``A | B``   at least one term is true                       ``any_of``
+        ``A & B``   every term is true                              ``all_of``
+        ``A ^ B``   an odd number of terms is true                  ``odd_of``
+        ``A &! B``  the first term is true and no other is          ``none_of``
+        ``S - T``   set ``S`` without the bits of ``T``             ``without``
+        ==========  ==============================================  ============
+
+        An operator may repeat (``A | B | C``), but two different operators
+        cannot be mixed without parentheses: ``A | B & C`` is an error, and
+        ``(A | B) & C`` is not.  ``-`` works on sets of bit names: ``*``, a
+        name, or names joined by ``|``.  Names are case-sensitive; integers,
+        ``~``, ``,`` and ``+`` are not accepted.  Spaces between tokens are
+        ignored, and ``&!`` is a single token.
+
+        ``*``, ``&``, ``|`` and ``!`` are special in YAML and in shells, so
+        quote a selection string wherever it is written.  ``str(selector)``
+        gives a string that this method reads back into an equal selector.
 
         Parameters
         ----------
         spec : str
-            The bit names.
+            The selection string, such as ``"(SATURATED | BPM) &! COSMICRAY"``.
 
         Returns
         -------
         :class:`BitSelector`
-            A selector testing whether any of the bits is set.
+            The selector.
 
         Raises
         ------
         BitMaskError
-            Raised if ``spec`` is not a string, is empty, contains ``~``, an
-            empty name or an integer, or names a bit this class does not
-            declare.
+            Raised if ``spec`` is not a string, is empty or malformed, names a
+            bit this class does not declare, or describes a selection that is
+            refused, for example one that provably selects nothing.
         """
         if not isinstance(spec, str):
             raise BitMaskError(
-                "A bit specification must be a string of names, not "
+                "A selection must be given as a string, not "
                 f"{type(spec).__name__}.  Use {cls.__name__}.from_value() for an "
                 "integer."
             )
-        if "~" in spec:
-            raise BitMaskError(
-                f"{spec!r} contains '~', which parse() does not accept.  To leave bits "
-                "out, use select(without=...); to reject elements that have them, use "
-                "select(none_of=...)."
-            )
         if spec.strip() == "":
-            raise BitMaskError("A bit specification must name at least one bit.")
-        names = [token.strip() for token in re.split(r"[,+|]", spec)]
-        for name in names:
-            if name == "":
-                raise BitMaskError(f"{spec!r} has an empty name between separators.")
-            try:
-                int(name, 0)
-            except ValueError:
-                continue
             raise BitMaskError(
-                f"{spec!r} contains the integer {name}, but parse() accepts only "
-                f"names.  Use {cls.__name__}.from_value() for an integer."
+                "A selection string must name at least one bit.  If it came from a "
+                "configuration file or a shell, check that it was quoted."
             )
-        return cls.any_of(*names)
+        tokens = re.findall(r"&!|\w+|\S", spec)
+        try:
+            selection, position = _parse_expression(cls, tokens, 0)
+            if position < len(tokens):
+                raise BitMaskError("a ')' has no matching '('.")
+            if isinstance(selection, str):
+                selection = cls.any_of(selection)
+        except BitMaskError as error:
+            raise BitMaskError(f"Cannot parse {spec!r}: {error}") from None
+        return selection
+
+    @classmethod
+    def _terms(cls, bits):
+        """
+        Flatten terms given as names, selectors or iterables into a list.
+
+        Parameters
+        ----------
+        bits : str, :class:`BitSelector`, iterable
+            Bit names, selectors, or iterables of either.
+
+        Returns
+        -------
+        list
+            The names and selectors, in the order given.
+
+        Raises
+        ------
+        BitMaskError
+            Raised if a name is not a bit of this class, or an item is neither
+            a name, a selector nor an iterable of them (for example, a number
+            or a boolean array).
+        TypeError
+            Raised if a selector belongs to another class.
+        """
+        terms = []
+        pending = [bits]
+        while len(pending) > 0:
+            item = pending.pop(0)
+            if isinstance(item, str):
+                terms.append(item)
+            elif isinstance(item, BitSelector):
+                if item._bitmask is not cls:
+                    raise TypeError(
+                        f"{item!r} selects bits of {item._bitmask.__name__}, not "
+                        f"{cls.__name__}."
+                    )
+                terms.append(item)
+            elif _is_flag_iterable(item):
+                pending[0:0] = list(item)
+            else:
+                raise BitMaskError(_flag_type_error(cls, item))
+        unrecognized = [t for t in terms if isinstance(t, str) and t not in cls.bits]
+        if len(unrecognized) > 0:
+            raise BitMaskError(
+                f"Unrecognized bits for {cls.__name__}: {unrecognized}.  Valid bits "
+                f"are: {cls.keys()}."
+            )
+        return terms
 
     @classmethod
     def _names(cls, bits):
@@ -1987,7 +2596,7 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Parameters
         ----------
         bits : str, :class:`BitSelector`, iterable
-            Bit names, selectors without a "none of" part, or iterables of
+            Bit names, selectors that are plain sets of names, or iterables of
             either.
 
         Returns
@@ -1998,40 +2607,22 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Raises
         ------
         BitMaskError
-            Raised if a name is not a bit of this class, a selector has a
-            "none of" part, or an item is neither a name, a selector nor an
-            iterable of them (for example, a number or a boolean array).
+            Raised as by :func:`_terms`, or if a selector is not a plain set of
+            names.
         TypeError
             Raised if a selector belongs to another class.
         """
         names = []
-        pending = [bits]
-        while len(pending) > 0:
-            item = pending.pop(0)
-            if isinstance(item, str):
-                names.append(item)
-            elif isinstance(item, BitSelector):
-                if item._bitmask is not cls:
-                    raise TypeError(
-                        f"{item!r} selects bits of {item._bitmask.__name__}, not "
-                        f"{cls.__name__}."
-                    )
-                if len(item._none_of) > 0:
-                    raise BitMaskError(
-                        f"{item!r} has a 'none of' part, so it cannot be used as a "
-                        "list of bits."
-                    )
-                names.extend(item._ordered(item._any_of))
-            elif _is_flag_iterable(item):
-                pending[0:0] = list(item)
+        for term in cls._terms(bits):
+            if isinstance(term, str):
+                names.append(term)
+            elif term._is_set():
+                names.extend(term._terms)
             else:
-                raise BitMaskError(_flag_type_error(cls, item))
-        unrecognized = [name for name in names if name not in cls.bits]
-        if len(unrecognized) > 0:
-            raise BitMaskError(
-                f"Unrecognized bits for {cls.__name__}: {unrecognized}.  Valid bits "
-                f"are: {cls.keys()}."
-            )
+                raise BitMaskError(
+                    f"{term} is not a set of bit names, so it cannot be used as a "
+                    "list of bits."
+                )
         return list(dict.fromkeys(names))
 
     @classmethod
@@ -2075,28 +2666,24 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Returns
         -------
         :class:`BitSelector`
-            The selector, which has no "none of" part.
+            The selector, which is a plain set of bit names.
 
         Raises
         ------
         BitMaskError
-            Raised if ``flag`` is None, has a "none of" part, or names a
+            Raised if ``flag`` is None, is not a plain set of names, or names a
             retired bit that is not allowed.
         """
         if flag is None:
             raise BitMaskError("Name the bits to change.")
         selector = cls._selector(flag)
-        if len(selector._none_of) > 0:
+        if not selector._is_set():
             raise BitMaskError(
-                f"{selector!r} has a 'none of' part, which says which elements to "
+                f"{selector} is not a set of bit names: it says which elements to "
                 "test, not which bits to change."
             )
         if not allow_retired:
-            retired = [
-                name
-                for name in selector._ordered(selector._any_of)
-                if cls.is_retired(name)
-            ]
+            retired = [name for name in selector._terms if cls.is_retired(name)]
             if len(retired) > 0:
                 raise BitMaskError(
                     f"Retired bits of {cls.__name__} cannot be set: {retired}.  They "
@@ -2390,7 +2977,7 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Parameters
         ----------
         flag : str, list, :class:`BitSelector`
-            The bits to set.  A selector may not have a "none of" part, and a
+            The bits to set.  A selector must be a plain set of names, and a
             retired bit cannot be set.
         select : array-like, int, tuple, slice, optional
             A boolean array or an index selecting where to set them.  If None,
@@ -2410,7 +2997,7 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Parameters
         ----------
         flag : str, list, :class:`BitSelector`
-            The bits to clear.  A selector may not have a "none of" part.
+            The bits to clear.  A selector must be a plain set of names.
             Retired bits can be cleared.
         select : array-like, int, tuple, slice, optional
             A boolean array or an index selecting where to clear them.  If
@@ -2430,7 +3017,7 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Parameters
         ----------
         flag : str, list, :class:`BitSelector`
-            The bits to invert.  A selector may not have a "none of" part,
+            The bits to invert.  A selector must be a plain set of names,
             and a retired bit cannot be toggled.
         select : array-like, int, tuple, slice, optional
             A boolean array or an index selecting where to invert them.  If

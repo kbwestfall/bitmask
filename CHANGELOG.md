@@ -92,3 +92,16 @@ All notable changes to `bitmask` are recorded here. Versions are git tags; see
   sections to `README.md`.
 - A `flag` that isn't a name, a selector or a list of them, such as a number
   or a boolean array, now raises `BitMaskError` saying what it was.
+- `parse()` now reads selection strings: logical expressions over bit names
+  with `|`, `&`, `^`, `&!` (none of), `-` (without), `*` (any bit) and
+  parentheses, with no operator precedence. `,`, `+`, `~` and integers are no
+  longer accepted.
+- Added `all_of` and `odd_of`, which select elements where every term, or an
+  odd number of terms, is true. Selectors given as terms to `any_of`,
+  `all_of`, `odd_of`, `none_of` and `|` are now sub-expressions, so selections
+  nest.
+- `str(selector)` gives a selection string that `parse()` reads back.
+- A selection that selects nothing, such as `without` removing every bit or
+  `from_value(0)`, now raises `BitMaskError`.
+- Removed `select()` and `BitSelector.to_dict()`; use `parse()` and
+  `str(selector)`.

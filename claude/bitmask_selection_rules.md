@@ -1,13 +1,14 @@
 # Selection strings: rules and examples (option B)
 
 **Status.** Revision 2, 2026-12-17. The syntax is decided (§7 records the decisions), and is
-to be implemented in this repository before Phase 5 (implementation log, D52). Nothing here is
-in the package yet. The results in §4 and §5 come from a throwaway prototype (kept outside the
-repository), which parses each string into the method calls of §3 and was checked against
-pixel logic: for 5,000 random strings, every accepted one selects exactly what Python's `|`,
-`&`, `^` and `& ~` on the bit planes select, for every combination of the eight bits, and its
-canonical form (R10) parses back to an equal selector. Revision 1 explored a set-based reading
-of the operators, which §7 explains was dropped.
+implemented in this repository (implementation log, D52); the two questions deferred to the
+implementation are answered at the end of §7. The results in §4 and §5 come from a throwaway
+prototype (kept outside the repository), which parses each string into the method calls of §3
+and was checked against pixel logic: for 5,000 random strings, every accepted one selects
+exactly what Python's `|`, `&`, `^` and `& ~` on the bit planes select, for every combination of
+the eight bits, and its canonical form (R10) parses back to an equal selector. The package's
+implementation gives the same results; its error messages are worded differently from §5's.
+Revision 1 explored a set-based reading of the operators, which §7 explains was dropped.
 
 **The example class** is the comparison's `ImageBitMask`, plus one retired bit, called `B`
 below:
@@ -202,9 +203,8 @@ those bits) becomes `"* - (SATURATED | COSMICRAY)"`.
   checked when it is made.
 - **Proving that a part selects nothing.** For today's selectors this is a simple check (no
   bit tested, or every tested bit rejected). For a general expression it means evaluating it
-  over the combinations of the bits it names, which is cheap for the bits named explicitly; a
-  `*` (up to 64 bits) needs special handling. Settled during implementation: only a part that
-  can be proven to select nothing is refused.
+  over the combinations of the bits it names; how a `*` (up to 64 bits) is handled was settled
+  during implementation (§7). Only a part that can be proven to select nothing is refused.
 - **Long canonical forms.** Spelling out `*` makes `str()` of `"* &! USER"` list every bit.
   This is the price of R10; `repr` can stay short.
 
@@ -233,10 +233,17 @@ questions 1–7 are answered here, followed by the questions raised in the discu
 | `parse` result | A `BitSelector` (option (a)), which the methods of §3 can build. |
 | One-term `all_of`, `odd_of` | Refused: they need more than one term (R7). |
 | Selects nothing | Only what can be proven to select nothing is refused; how is settled during implementation. |
-| Existing interface | `\|` between selectors and `select(any_of=, without=, none_of=)` stay. |
+| Existing interface | `\|` between selectors stays, and now nests like `any_of`. `select(any_of=, without=, none_of=)` was to stay, but was removed during implementation (below). |
 | When | Implemented in this repository before Phase 5, so that the migration to the astropy branch stays minimal. |
 
-**Deferred to implementation: `to_dict` and `select`.** Configuration files use the string
-syntax, since nested dictionaries are hard to read. Whether `to_dict` and `select` are then
-extended to nested selectors, kept only for today's form, or removed in favor of `parse` and
-`str()`, is decided during implementation, keeping the interface as consistent as possible.
+**Decided during implementation: `to_dict` and `select` are removed.** Configuration files use
+the string syntax, since nested dictionaries are hard to read, and `parse` and `str()` cover
+every selector, where `to_dict` could have written only today's flat form. `select` repeated
+what the chained methods already do.
+
+**Decided during implementation: proving "selects nothing".** A selector whose terms and
+"none of" part are all names is decided directly. Any other is evaluated for every combination
+of the bits it refers to, apart from bits its "none of" part names directly, which are held at
+zero, since an element with one of them set is never selected. This decides it when at most 16
+bits are left, so `"(B0 & B1) &! *"` is refused even in a 64-bit class; a larger nested selector
+is accepted unchecked.

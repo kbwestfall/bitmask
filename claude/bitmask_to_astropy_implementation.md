@@ -959,7 +959,7 @@ lists the items it changed). These follow from that, or from the plan itself:
    decision, but Phase 5's `CCDData` changes (`mask_bitmask=` on reading, the boolean
    conversion) should not settle it by accident.
 
-**To do first: selection strings (D52).** Before Phase 5, and in this repository, so that the
+**First: selection strings (D52), now done.** Before Phase 5, and in this repository, so that the
 migration to the astropy branch stays minimal: replace `parse` with the string syntax in
 [`bitmask_selection_rules.md`](bitmask_selection_rules.md) (revision 2, which records the
 decisions of 2026-12-17), and give `BitSelector` what that syntax needs:
@@ -981,6 +981,62 @@ selectors, kept for today's form only, or removed in favor of `parse` and `str()
 "selects nothing" is proven when a string uses `*`. The README (with quoted strings, and the
 quoting requirement), the migration guide, `bitmask_vs_nddata.md` and its `selection.py`, and
 `CHANGELOG.md` are updated with the code.
+
+### D52: selection strings, as implemented
+
+Implemented 2026-12-17, as the rules document describes. Decided during the work:
+- **`select` and `BitSelector.to_dict` are removed** (the user's choice, from four options:
+  drop both, drop only `to_dict`, keep both for the flat form, or extend both to nesting).
+  `parse` and `str(selector)` are the configuration interface. `BitMask.to_dict`, the header
+  keyword map, is unaffected.
+- **Proving "selects nothing":** decided directly for selectors of names only; otherwise by
+  evaluating every combination of the bits referred to, holding bits the "none of" part names
+  directly at zero, when at most 16 bits are left. A larger nested selector is accepted
+  unchecked.
+
+Changes in behavior that follow from the decisions, beyond what the rules document lists:
+- `|` between selectors now accepts a selector with a "none of" part, as a sub-expression; it
+  raised `TypeError` before.
+- `BitSelector(B)`, `from_value(0)` and `flagged(values, flag=[])` raise `BitMaskError`, since
+  each selects nothing. `flagged` with no `flag` on a class that declares no bits still returns
+  all False.
+- `int()`, `turn_on`, `turn_off`, `toggle`, `consolidate` and `unpack` take only a plain set of
+  bit names; anything else raises, saying it is "not a set of bit names".
+- `repr` is unchanged for a set of names with an optional "none of" set of names, and is
+  `<ImageBitMask: string>` for anything else. The `(no bits)` form is gone.
+- `all_of` and `odd_of` became reserved bit names, since bit names can't be `BitMask`
+  attributes.
+
+**For the migration and the APE.** Converting an astropy integer `ignore_flags` mechanically
+now needs two cases handled apart: 0 (nothing ignored), where `from_value(0)` raises, and a
+mask of every bit (nothing tested), where `without` raises. The README's Table 1 example uses
+`without(B.flagged_bits(ignore))`, which handles 0, and states that the all-bits row (255)
+flags nothing, as `ignore_flags=None` does. The deprecated astropy functions copied in Phase 3
+are unaffected: they don't use selectors.
+
+**Implementation.** A selector holds a kind (`any`, `all` or `odd`), terms (bit names or
+selectors) and a "none of" tuple, normalized as R10 describes, and `flagged` evaluates the
+tree. A set of names, with or without a "none of" set, still takes the single-pass path, so
+`timing.py` is unchanged. The parser is three module-level helpers (`_parse_expression`,
+`_parse_term`, `_unexpected_token`) over the tokens of `re.findall(r"&!|\w+|\S", spec)`;
+`parse` prefixes every error with `Cannot parse '...':`.
+
+**Tests.** 62 more (646 in all). They cover `all_of` and `odd_of`; six nested selectors on
+arrays, scalars and `invert`, and pickled; normalization and structural equality; thirteen
+refused selections; the 16-bit proof on the 64-bit class; fifteen strings against the
+equivalent methods, with round trips; canonical strings; twenty-four malformed strings; and
+500 seeded random strings checked against numpy's logical operators on the bit planes. Tests
+of `select`, `to_dict`, the old `parse` syntax and empty selectors were replaced.
+
+**Verification.**
+- `uv run ruff check` and `uv run ruff format --check` are clean.
+- `uv run pytest`: 646 passed, including the README doctests.
+- `uv run pytest --doctest-glob=bitmask_vs_nddata.md claude/bitmask_vs_nddata.md`: passes.
+- `uv run tox`: all five environments pass.
+- The four functional `bitmask_vs_nddata/` scripts run with `-W error`; `selection.py` has
+  three more tasks (twelve), all agreeing with astropy.
+- `timing.py`: 1.0× of astropy on every row but one (1.1×, "Any flag set", within the noise
+  between runs).
 
 ## Deviations from the plan
 
@@ -1037,4 +1093,4 @@ quoting requirement), the migration guide, `bitmask_vs_nddata.md` and its `selec
 | D49 | 4 | 2 | `bitmask_vs_nddata.md` rewritten in place; script cases updated | Done |
 | D50 | 4 | 1 | Message strings rewrapped to 88 columns | Done |
 | D51 | 4 | — | A `flag` of the wrong type raises `BitMaskError` | Done |
-| D52 | Before 5 | — | Selection strings replace `parse`; `all_of`, `odd_of` and nested selectors | To do before Phase 5 |
+| D52 | Before 5 | — | Selection strings replace `parse`; `all_of`, `odd_of` and nested selectors; `select` and `BitSelector.to_dict` removed | Done |

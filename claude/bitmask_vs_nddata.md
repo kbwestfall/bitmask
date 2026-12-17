@@ -289,7 +289,7 @@ bitmask.bitmask.BitMaskError: saturated is not a bit of ImageBitMask.  Valid bit
 ## 5. Selecting flags to make a boolean mask
 
 This is the operation the astropy page is about, and the one both sides support fully. Each
-pair below gives the same array. [`selection.py`](bitmask_vs_nddata/selection.py) runs nine
+pair below gives the same array. [`selection.py`](bitmask_vs_nddata/selection.py) runs twelve
 tasks and checks that each pair agrees.
 
 ```python
@@ -307,7 +307,7 @@ array([[0, 0, 0, 0],
        [1, 1, 0, 0],
        [0, 1, 0, 1]])
 >>> # The same, from a configuration string, or from the number 8 + 16 = 24
->>> np.array_equal(B.flagged(m, flag=B.parse('SATURATED,COSMICRAY')),
+>>> np.array_equal(B.flagged(m, flag=B.parse('SATURATED | COSMICRAY')),
 ...                bitfield_to_boolean_mask(m, ignore_flags='~24'))
 True
 >>> np.array_equal(B.flagged(m, flag=B.from_value(24)),
@@ -329,6 +329,13 @@ True
 ...     & ~bitfield_to_boolean_mask(m, ignore_flags='~COSMICRAY', flag_name_map=ImageDQ)
 ... )
 True
+>>> # Both SATURATED and COSMICRAY, from a selection string; astropy needs two calls
+>>> np.array_equal(
+...     B.flagged(m, flag=B.parse('SATURATED & COSMICRAY')),
+...     bitfield_to_boolean_mask(m, ignore_flags='~SATURATED', flag_name_map=ImageDQ)
+...     & bitfield_to_boolean_mask(m, ignore_flags='~COSMICRAY', flag_name_map=ImageDQ)
+... )
+True
 >>> # Good pixels, True where nothing is flagged
 >>> np.array_equal(B.flagged(m, invert=True), bitfield_to_boolean_mask(m, good_mask_value=True))
 True
@@ -341,10 +348,11 @@ array([1, 1, 1, 1], dtype=uint8)
 **How each side expresses a selection:**
 
 - **`bitmask`:**
-  - A selector says which bits are tested (`any_of`, by default every bit), which are left out
-    (`without`), and which reject a pixel (`none_of`). Selectors are built from the bit
-    attributes with `|`, from a dictionary with `select`, from a string of names with `parse`,
-    or from a number with `from_value`.
+  - A selector is a logical expression over a pixel's bits: any of them (`any_of`, by default
+    every bit), all of them (`all_of`), or an odd number (`odd_of`), with bits left out
+    (`without`) and terms that reject a pixel (`none_of`). Selectors nest, and are built from
+    the bit attributes and these methods, from a selection string with `parse` (for example
+    `'(* - USER) &! COSMICRAY'`), or from a number with `from_value`.
   - `flagged(..., invert=True)` gives the good pixels.
   - Bits are named, never compared by value: a selector isn't an integer, and comparing one
     with raw values raises `TypeError`.
@@ -355,14 +363,15 @@ array([1, 1, 1, 1], dtype=uint8)
   - It accepts several forms: an integer, a list of integers or names, or a string of numbers
     or names joined by `,`, `+` or `|`, optionally in parentheses. It also has
     `good_mask_value` and an output `dtype`.
-  - There is no way to reject pixels that have a flag in the same call.
+  - There is no way to reject pixels that have a flag, or to require two flags at once, in
+    the same call.
   - A string can't mix names and numbers: `'SATURATED,16'` raises
     `AttributeError: Flag '16' not defined` (from `edge_cases.py`).
 
 | | Pros | Cons |
 |---|---|---|
-| `bitmask` | Selections read as what they mean, and "not tested" and "rejected" are different words. `none_of` covers a common pipeline rule in one call. Selections come from code, dictionaries, strings of names or numbers. | `parse` takes names only, so `~` and numbers in a configuration string have to be written another way (`from_value`, `without`). There's no output `dtype`. |
-| `astropy` | A single string such as `'~(SATURATED,COSMICRAY)'` or `'~24'` can come straight from a configuration file or a command line. `good_mask_value` and `dtype` save a step. | "Only these" is written as an inversion of "ignore". `flip_bits` and `~` are two ways to say the same thing, and only one is allowed for each input form. Rejecting pixels takes two calls. |
+| `bitmask` | Selections read as what they mean, and "not tested" and "rejected" are different words. `none_of` and `all_of` cover common pipeline rules in one call, from code or from a selection string. A selection that selects nothing is an error. | Selection strings have their own syntax, so astropy strings must be rewritten (`'~(A,B)'` is `'A \| B'`, and `'A,B'` is `'* - (A \| B)'`), and numbers go through `from_value`. There's no output `dtype`. |
+| `astropy` | A single string such as `'~(SATURATED,COSMICRAY)'` or `'~24'` can come straight from a configuration file or a command line. `good_mask_value` and `dtype` save a step. | "Only these" is written as an inversion of "ignore". `flip_bits` and `~` are two ways to say the same thing, and only one is allowed for each input form. Rejecting pixels, or requiring two flags, takes two calls. |
 
 ---
 
@@ -598,7 +607,7 @@ for this array.
 | 2. Declaring | Explicit positions; every collision refused; descriptions required | Positions, not values | Values are explicit and match DQ tables | Accepts aliases, repeats and values above bit 63; no ordered listing |
 | 3. Changing | Retirement reserves a position; automatic fingerprint; locked | Extending repeats the base's bits | Removing and reordering are safe; locked | No reserved values; `__version__` is set by hand |
 | 4. Names | Strict, with helpful errors; attribute access | Case must match in configuration files | Attribute access; case ignored | The same flag can be spelled inconsistently |
-| 5. Selecting | Selectors that say what they do; `none_of`; `invert` | `parse` takes names only | String forms suit configuration files; `good_mask_value`, `dtype` | Inverted meaning of "ignore"; rejecting takes two calls |
+| 5. Selecting | Selectors that say what they do; `none_of`, `all_of`; selection strings; `invert` | astropy strings must be rewritten | String forms suit configuration files; `good_mask_value`, `dtype` | Inverted meaning of "ignore"; rejecting or requiring two flags takes two calls |
 | 6. Writing bits | Named operations that respect the type, in place on an instance | More to learn than operators | Plain numpy | No help; the NEP 50 pitfall |
 | 7. Edge cases | Fails loudly when a bit doesn't fit; reports undeclared bits | Undeclared bits ignored after the warning | Accepts anything array-like | Drops bits that don't fit without a warning |
 | 8. With data | Bits by name on the array; kept by `NDData` | `CCDData` and default arithmetic reduce it to booleans | Fully part of `NDData` | `mask` is boolean; `flags` has no definition |
