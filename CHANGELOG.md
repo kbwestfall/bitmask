@@ -103,5 +103,18 @@ All notable changes to `bitmask` are recorded here. Versions are git tags; see
 - `str(selector)` gives a selection string that `parse()` reads back.
 - A selection that selects nothing, such as `without` removing every bit or
   `from_value(0)`, now raises `BitMaskError`.
+- Removed `BitMask.to_dict()`; `to_header()` writes the keywords itself.
 - Removed `select()` and `BitSelector.to_dict()`; use `parse()` and
   `str(selector)`.
+- Fixed: a header `prefix` can no longer be the stem of standard FITS keywords
+  that end in a number (`NAXIS`, `CTYPE`, `TTYPE`, `PC1_`, ...), which
+  `parse_header` read as bit definitions.
+- Fixed: the error for an unknown bit name now lists every declared bit,
+  marking retired ones, which can still be named.
+- Using a selector of another class now raises `BitMaskError`, as a mask of
+  another class does, rather than `TypeError`. Both give the same message.
+- The `BitSelector` constructor takes `all_of` and `odd_of`, as well as
+  `any_of`. `all_of`, `odd_of` and `none_of` are keyword-only.
+- Each shared method (`flagged`, `turn_on`, ...) is now defined once on
+  `BitMask`, with one docstring for its class and instance forms; the class
+  forms are no longer methods of `BitMaskMeta`. `select` is keyword-only.

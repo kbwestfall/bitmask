@@ -4,8 +4,10 @@ Tests for :class:`~bitmask.BitMask`, :class:`~bitmask.BitSelector` and
 :class:`~bitmask.BitPlane`.
 """
 
+import inspect
 import itertools
 import pickle
+import re
 
 import numpy as np
 import pytest
@@ -482,6 +484,26 @@ def test_unknown_bit_is_rejected():
         ExampleBitMask.bit("NO_SUCH_BIT")
     with pytest.raises(BitMaskError, match="Unrecognized"):
         ExampleBitMask.flagged(np.zeros(3, dtype=int), flag="NO_SUCH_BIT")
+
+
+@pytest.mark.parametrize(
+    ("call", "start"),
+    [
+        (lambda B: B.bit("HOT"), "HOT is not a bit of ExampleBitMask."),
+        (lambda B: B.is_retired("HOT"), "HOT is not a bit of ExampleBitMask."),
+        (lambda B: B.any_of("HOT"), "Unrecognized bits for ExampleBitMask: ['HOT']."),
+    ],
+)
+def test_unknown_bit_message_lists_every_bit(call, start):
+    """
+    The message names every declared bit, in bit order, with retired bits
+    included, since they can be named, and marked, since they can't be set.
+    """
+    with pytest.raises(BitMaskError) as error:
+        call(ExampleBitMask)
+    assert str(error.value) == (
+        f"{start}  Valid bits are: NODATA, CR, OLDFLAG (retired), LOWSNR."
+    ), "The message for an unknown bit did not list every declared bit"
 
 
 _PLANES = ExampleBitMask(np.array([0, 1, 2], dtype=np.uint8))
@@ -1083,18 +1105,84 @@ def test_selector_pickles():
 
 
 def test_selector_misuse_raises():
-    """Combining across classes raises TypeError."""
+    """
+    Combining across classes raises BitMaskError, as it does for masks.
+    """
     B = ImageBitMask
-    with pytest.raises(TypeError, match="Cannot combine"):
+    with pytest.raises(BitMaskError, match="different bit definitions"):
         B.NODATA | OtherBitMask.NODATA
-    with pytest.raises(TypeError, match="not ImageBitMask"):
+    with pytest.raises(BitMaskError, match="different bit definitions"):
         B.all_of(B.NODATA, OtherBitMask.NODATA)
     with pytest.raises(TypeError, match="no single value"):
         int(B.any_of(B.SATURATED).none_of(B.USER))
-    with pytest.raises(TypeError, match="not ImageBitMask"):
+    with pytest.raises(BitMaskError, match="different bit definitions"):
         B.flagged(np.zeros(2, dtype=np.uint8), flag=OtherBitMask.NODATA)
     with pytest.raises(BitMaskError, match="Unrecognized"):
         B.any_of("HOT")
+
+
+def test_selector_constructor_matches_class_methods():
+    """
+    The constructor builds the selectors the class methods do, from one of
+    any_of, all_of and odd_of, with an optional none_of part.
+    """
+    B = ImageBitMask
+    pairs = [
+        (BitSelector(B, "SATURATED"), B.SATURATED),
+        (BitSelector(B, any_of=["SATURATED", B.USER]), B.any_of(B.SATURATED, B.USER)),
+        (
+            BitSelector(B, all_of=["SATURATED", "COSMICRAY"]),
+            B.all_of(B.SATURATED, B.COSMICRAY),
+        ),
+        (
+            BitSelector(B, odd_of=[B.SATURATED, B.COSMICRAY], none_of="NODATA"),
+            B.odd_of(B.SATURATED, B.COSMICRAY).none_of(B.NODATA),
+        ),
+    ]
+    for built, expected in pairs:
+        assert built == expected, (
+            f"BitSelector gave {built!r}, where the class methods give {expected!r}"
+        )
+    with pytest.raises(BitMaskError, match="only one of any_of, all_of and odd_of"):
+        BitSelector(B, any_of="NODATA", all_of=["SATURATED", "COSMICRAY"])
+    with pytest.raises(BitMaskError, match="tests no bits"):
+        BitSelector(B, none_of="NODATA")
+    with pytest.raises(BitMaskError, match="at least two"):
+        BitSelector(B, all_of="SATURATED")
+    with pytest.raises(TypeError, match="positional"):
+        BitSelector(B, "SATURATED", "NODATA")
+
+
+def _set_other_array(mask):
+    mask.array = OtherBitMask(np.array([1, 0], dtype=np.uint8))
+
+
+def _assign_other_mask(mask):
+    mask[0:1] = OtherBitMask(np.array([1], dtype=np.uint8))
+
+
+@pytest.mark.parametrize(
+    "use_other_class",
+    [
+        lambda mask: ImageBitMask.NODATA | OtherBitMask.NODATA,
+        lambda mask: ImageBitMask.any_of(OtherBitMask.NODATA),
+        lambda mask: ImageBitMask.all_of(ImageBitMask.NODATA, OtherBitMask.NODATA),
+        lambda mask: ImageBitMask.any_of("NODATA").none_of(OtherBitMask.NODATA),
+        lambda mask: mask.flagged(flag=OtherBitMask.NODATA),
+        lambda mask: mask.turn_on(OtherBitMask.NODATA),
+        lambda mask: ImageBitMask.flagged(OtherBitMask(shape=2)),
+        lambda mask: mask | OtherBitMask(shape=2),
+        _set_other_array,
+        _assign_other_mask,
+    ],
+)
+def test_other_class_is_refused_the_same_way(use_other_class):
+    """
+    Every use of a mask or selector of another class raises the same error.
+    """
+    mask = ImageBitMask(np.zeros(2, dtype=np.uint8))
+    with pytest.raises(BitMaskError, match="are different bit definitions"):
+        use_other_class(mask)
 
 
 def test_from_value():
@@ -1273,6 +1361,77 @@ def test_selects_nothing_is_proven_for_wide_classes():
         B.parse("(B0 & B1) &! *")
     assert str(B.parse("(B0 & B1) | (* - B0)")).startswith("B1 | B2 | "), (
         "A nested selection over 64 bits was not accepted"
+    )
+
+
+def _bit_of(values, position):
+    """Return where a bit is set in int64 values, read as their 64 bits."""
+    return ((values.view(np.uint64) >> np.uint64(position)) & np.uint64(1)) == 1
+
+
+# Every combination of bits 0, 1, 62 and 63, as int64 values: those with bit
+# 63 set are negative.
+INT64_VALUES = np.array(
+    [
+        sum(1 << b for b, on in zip((0, 1, 62, 63), c) if on)
+        for c in itertools.product([0, 1], repeat=4)
+    ],
+    dtype=np.uint64,
+).view(np.int64)
+
+
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [
+        ("B63 & B0", lambda b: b(63) & b(0)),
+        ("B63 ^ B62 ^ B0", lambda b: b(63) ^ b(62) ^ b(0)),
+        ("(B63 | B1) &! (B0 & B62)", lambda b: (b(63) | b(1)) & ~(b(0) & b(62))),
+        ("(B63 & B62) | (B0 ^ B1)", lambda b: (b(63) & b(62)) | (b(0) ^ b(1))),
+        ("B63 &! (B62 ^ B0)", lambda b: b(63) & ~(b(62) ^ b(0))),
+        ("* - B63", lambda b: b(0) | b(1) | b(62)),
+        ("* &! B63", lambda b: (b(0) | b(1) | b(62)) & ~b(63)),
+    ],
+)
+def test_nested_selectors_on_the_sign_bit(spec, expected):
+    """
+    Nested selectors read bit 63 of int64 values, the sign bit, like any
+    other bit, and agree with the same values read as uint64.
+    """
+    B = Full64BitMask
+    selector = B.parse(spec)
+    want = expected(lambda position: _bit_of(INT64_VALUES, position))
+    assert_array_equal(
+        B.flagged(INT64_VALUES, flag=selector),
+        want,
+        err_msg=f"{spec} disagreed with the bits of int64 values",
+    )
+    assert_array_equal(
+        B.flagged(INT64_VALUES.view(np.uint64), flag=selector),
+        want,
+        err_msg=f"{spec} disagreed between int64 and uint64 values",
+    )
+
+
+def _pairs(count):
+    """Return a selection string of pairs of bits, (B0 & B1) | (B2 & B3) | ..."""
+    return " | ".join(f"(B{2 * i} & B{2 * i + 1})" for i in range(count))
+
+
+def test_selects_nothing_is_not_checked_past_16_bits():
+    """
+    The check that a selection can select something tries every combination
+    of at most 16 bits; past that, a selection is accepted unchecked, even
+    one that selects nothing.
+    """
+    B = Full64BitMask
+    with pytest.raises(BitMaskError, match="selects nothing"):
+        B.parse(f"(B0 & B1) &! ({_pairs(8)})")
+    unchecked = B.parse(f"(B0 & B1) &! ({_pairs(9)})")
+    values = np.array([0, 3, -1, np.iinfo(np.int64).max], dtype=np.int64)
+    assert_array_equal(
+        B.flagged(values, flag=unchecked),
+        np.zeros(4, dtype=bool),
+        err_msg="A selection over 18 bits that selects nothing selected something",
     )
 
 
@@ -1570,11 +1729,13 @@ def test_keywords_do_not_change_as_bits_are_added():
     class ElevenBits(BitMask):
         bits = [Bit(f"B{i}", i, f"Bit {i}") for i in range(11)]
 
-    ten, eleven = TenBits.to_dict(), ElevenBits.to_dict()
-    assert all(eleven[keyword] == name for keyword, name in ten.items()), (
+    ten, eleven = TenBits.to_header(), ElevenBits.to_header()
+    # The fingerprint, BITH, differs, since the definitions do.
+    bit_keywords = [keyword for keyword in ten if keyword != "BITH"]
+    assert all(eleven[keyword] == ten[keyword] for keyword in bit_keywords), (
         "Adding a bit changed the keywords of the existing bits"
     )
-    assert list(Full64BitMask.to_dict())[-1] == "F63", "Bit 63 should be keyed as F63"
+    assert Full64BitMask.to_header()["F63"] == "B63", "Bit 63 should be keyed as F63"
 
 
 def test_single_digit_keywords_still_validate():
@@ -1594,6 +1755,49 @@ def test_invalid_prefix_fails_when_the_class_is_declared(prefix):
         class Invalid(BitMask):
             prefix = declared
             bits = [Bit("A", 0, "a")]
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["NAXIS", "TTYPE", "TFORM", "PSCAL", "CTYPE", "CRPIX", "TCRPX", "1CTYP", "PC1_"]
+    + ["A_1_", "BP_2_"],
+)
+def test_prefix_of_indexed_fits_keywords_is_rejected(prefix):
+    """
+    A prefix that is the stem of standard keywords ending in a number, such as
+    NAXIS1, is refused, since parse_header would read those as bits.
+    """
+    declared = prefix
+    with pytest.raises(BitMaskCodingError, match="stem of standard FITS keywords"):
+
+        class Colliding(BitMask):
+            prefix = declared
+            bits = [Bit("A", 0, "a")]
+
+    with pytest.raises(BitMaskError, match="stem of standard FITS keywords"):
+        ExampleBitMask.to_header(prefix=prefix)
+
+
+@pytest.mark.parametrize("prefix", ["NAXI", "CTYP", "TTYPES", "PC", "A_", "PIXBIT"])
+def test_prefix_near_indexed_fits_keywords_is_accepted(prefix):
+    """A prefix that only resembles a keyword stem gives keywords of its own."""
+    hdr = ExampleBitMask.to_header(prefix=prefix)
+    hdr["NAXIS1"] = 100
+    hdr["CTYPE1"] = "RA---TAN"
+    hdr["PC1_1"] = 1.0
+    ExampleBitMask.validate_header(hdr, prefix=prefix)
+
+
+def test_header_with_indexed_fits_keywords_validates():
+    """Standard keywords beside the bit definitions are not read as bits."""
+    hdr = fits.Header()
+    hdr["NAXIS"] = 2
+    hdr["NAXIS1"] = 100
+    hdr["NAXIS2"] = 200
+    ExampleBitMask.to_header(hdr)
+    assert ExampleBitMask.parse_header(hdr) == {
+        ExampleBitMask.bit(key): key for key in ExampleBitMask.all_keys()
+    }, "parse_header read keywords other than the bit definitions"
 
 
 def test_invalid_prefix_override_is_rejected():
@@ -2004,7 +2208,10 @@ def test_mask_bit_operators():
 @pytest.mark.parametrize(
     ("other", "match"),
     [
-        (OtherBitMask(np.array([1, 0, 0], dtype=np.uint8)), "different definitions"),
+        (
+            OtherBitMask(np.array([1, 0, 0], dtype=np.uint8)),
+            "different bit definitions",
+        ),
         (np.array([True, False, True]), "not an array of bool"),
         (np.array([1, 0, 2], dtype=np.uint8), "not an array of uint8"),
         (24, "not the raw value 24"),
@@ -2062,7 +2269,7 @@ def test_mask_in_place_operators():
     assert a.array is array, "The in-place operators replaced the array"
     with pytest.raises(BitMaskError, match="lose bits"):
         a |= ExampleBitMask(np.array([1, 0, 0], dtype=np.uint16))
-    with pytest.raises(BitMaskError, match="different definitions"):
+    with pytest.raises(BitMaskError, match="different bit definitions"):
         a &= OtherBitMask(np.array([1, 0, 0], dtype=np.uint8))
     with pytest.raises(BitMaskError, match="not an array of bool"):
         a ^= np.array([True, False, False])
@@ -2119,7 +2326,7 @@ def test_mask_ufunc_methods_refused():
         np.bitwise_or.reduce(
             ExampleBitMask(np.array([1], dtype=np.uint16)), dtype=np.uint8
         )
-    with pytest.raises(BitMaskError, match="different definitions"):
+    with pytest.raises(BitMaskError, match="different bit definitions"):
         np.bitwise_or.outer(mask, OtherBitMask(np.array([1], dtype=np.uint8)))
     with pytest.raises(BitMaskError, match="not an array of uint8"):
         np.bitwise_or.outer(mask, np.array([1], dtype=np.uint8))
@@ -2181,6 +2388,61 @@ def test_mask_repr():
     )
 
 
+@pytest.mark.parametrize(
+    ("name", "class_form", "instance_form"),
+    [
+        ("flagged", "(array, flag=None, invert=False)", "(flag=None, invert=False)"),
+        ("flagged_bits", "(value)", "(index)"),
+        ("turn_on", "(array, flag)", "(flag, *, select=None)"),
+        ("turn_off", "(array, flag)", "(flag, *, select=None)"),
+        ("toggle", "(array, flag)", "(flag, *, select=None)"),
+        (
+            "consolidate",
+            "(array, flag, consolidated_flag)",
+            "(flag, consolidated_flag, *, select=None)",
+        ),
+        ("unpack", "(array, flag=None)", "(flag=None)"),
+        ("undeclared", "(array)", "()"),
+    ],
+)
+def test_shared_method_forms(name, class_form, instance_form):
+    """
+    A shared method has one docstring for both forms, and each form has its
+    own signature.
+    """
+    mask = ExampleBitMask(shape=2)
+    on_class, on_instance = getattr(ExampleBitMask, name), getattr(mask, name)
+    assert on_class.__doc__ == on_instance.__doc__, (
+        f"The two forms of {name} have different docstrings"
+    )
+    text = " ".join(on_class.__doc__.split())
+    assert "Called on the class" in text, (
+        f"The docstring of {name} does not describe the class form"
+    )
+    assert "Called on an instance" in text, (
+        f"The docstring of {name} does not describe the instance form"
+    )
+    assert str(inspect.signature(on_class)) == class_form, (
+        f"The class form of {name} has the wrong signature"
+    )
+    assert str(inspect.signature(on_instance)) == instance_form, (
+        f"The instance form of {name} has the wrong signature"
+    )
+
+
+def test_select_is_given_by_keyword():
+    """The instance forms that change the array take select only by keyword."""
+    mask = ExampleBitMask(shape=2)
+    with pytest.raises(
+        TypeError,
+        match=re.escape(
+            "mask.consolidate() takes only flag and consolidated_flag by position; "
+            "give select by keyword."
+        ),
+    ):
+        mask.consolidate("NODATA", "LOWSNR", 0)
+
+
 def test_bit_63_through_a_mask():
     """A mask can set and read bit 63 by name."""
     mask = Full64BitMask(shape=(3,))
@@ -2193,6 +2455,227 @@ def test_bit_63_through_a_mask():
     assert mask.flagged_bits(0) == ["B63"], (
         "Bit 63 was not reported at a selected element"
     )
+
+
+# ----------------------------------------------------------------------
+# Less common paths, and the text of common errors
+# ----------------------------------------------------------------------
+def test_bit_is_not_equal_to_other_types():
+    """A Bit equals only another Bit, not a tuple of its fields."""
+    bit = Bit("CR", 1, "Cosmic ray")
+    assert bit != ("CR", 1, "Cosmic ray"), "A Bit compared equal to a tuple"
+
+
+@pytest.mark.parametrize("bitmask", [int, ImageBitMask(shape=2), "ImageBitMask"])
+def test_selector_needs_a_mask_class(bitmask):
+    """A selector is built for a BitMask subclass, not an instance or a name."""
+    with pytest.raises(TypeError, match="Expected a BitMask subclass"):
+        BitSelector(bitmask, "NODATA")
+
+
+def test_bit_plane_behaves_as_a_boolean_array():
+    """A bit plane reads as the boolean array of where its bit is set."""
+    mask = ExampleBitMask(np.array([[0, 2], [3, 2]], dtype=np.uint8))
+    plane = mask.CR
+    assert plane.name == "CR", "A plane does not know its bit's name"
+    assert (plane.ndim, plane.size, len(plane)) == (2, 4, 2), (
+        "A plane's ndim, size and length are not the mask's"
+    )
+    assert_array_equal(
+        list(plane)[0], [False, True], err_msg="Iterating a plane does not give rows"
+    )
+    assert not plane.all(), "all() is true though one element lacks the bit"
+    assert_array_equal(
+        np.array(plane.nonzero()),
+        [[0, 1, 1], [1, 0, 1]],
+        err_msg="nonzero() does not give where the bit is set",
+    )
+    assert bool(ExampleBitMask(np.array([2], dtype=np.uint8)).CR), (
+        "A one-element plane with its bit set is not true"
+    )
+    with pytest.raises(ValueError, match="ambiguous"):
+        bool(plane)
+    with pytest.raises(ValueError, match="without a copy"):
+        np.asarray(plane, copy=False)
+    with pytest.raises(BitMaskError, match="cannot hold the result"):
+        np.logical_and(plane, True, out=plane)
+
+
+def test_other_class_attributes_can_be_deleted():
+    """Only the bit definition is fixed; other class attributes are not."""
+
+    class Annotated(BitMask):
+        bits = [Bit("A", 0, "A bit")]
+        note = "temporary"
+
+    del Annotated.note
+    assert not hasattr(Annotated, "note"), "A plain class attribute was not deleted"
+
+
+def test_flagged_on_a_class_with_no_bits():
+    """With no bits declared, nothing is flagged, in arrays and scalars."""
+
+    class NoBits(BitMask):
+        pass
+
+    values = np.zeros(3, dtype=np.uint8)
+    assert_array_equal(
+        NoBits.flagged(values),
+        [False, False, False],
+        err_msg="A class with no bits flagged an element",
+    )
+    assert_array_equal(
+        NoBits.flagged(values, invert=True),
+        [True, True, True],
+        err_msg="invert did not flip an empty flag array",
+    )
+    assert NoBits.flagged(5) is False, "A scalar was flagged with no bits declared"
+    assert NoBits.flagged(5, invert=True) is True, "invert did not flip a scalar"
+
+
+def test_consolidate_a_scalar():
+    """consolidate on one value sets the bit only if the selection is met."""
+    B = ImageBitMask
+    assert B.consolidate(8, "SATURATED", "USER") == 72, (
+        "consolidate did not set USER on a saturated value"
+    )
+    assert B.consolidate(1, "SATURATED", "USER") == 1, (
+        "consolidate changed a value that does not meet the selection"
+    )
+
+
+def test_class_method_given_an_instance():
+    """A class method given an instance of its class uses the instance's array."""
+    mask = ImageBitMask(np.array([8, 0], dtype=np.uint8))
+    assert_array_equal(
+        ImageBitMask.flagged(mask, flag="SATURATED"),
+        [True, False],
+        err_msg="A class method did not read an instance's array",
+    )
+
+
+def test_mask_shape_attributes_and_removing_the_array():
+    """A mask reports its array's ndim and size, and its array can be removed."""
+    mask = ImageBitMask(shape=(2, 3))
+    assert (mask.ndim, mask.size) == (2, 6), "ndim and size are not the array's"
+    mask.array = None
+    assert mask.array is None, "Setting the array to None did not remove it"
+    assert repr(mask) == "ImageBitMask(no array)", "A mask with no array has an array"
+
+
+def test_equality_cannot_write_into_a_mask():
+    """The boolean result of == cannot be written into a mask."""
+    a = ImageBitMask(np.zeros(2, dtype=np.uint8))
+    b = ImageBitMask(np.zeros(2, dtype=np.uint8))
+    with pytest.raises(BitMaskError, match="boolean, which a mask cannot hold"):
+        np.equal(a, b, out=a)
+
+
+@pytest.mark.parametrize(
+    ("cause", "error", "message"),
+    [
+        (
+            lambda: ImageBitMask.flagged(np.zeros(2)),
+            BitMaskError,
+            "Mask values must have an integer type, not float64.",
+        ),
+        (
+            lambda: ImageBitMask.flagged_bits(np.array([1])),
+            BitMaskError,
+            "Expected a single integer, got ndarray.",
+        ),
+        (
+            lambda: ImageBitMask.turn_on(
+                np.zeros(2, dtype=np.uint8), ImageBitMask.SATURATED.none_of("USER")
+            ),
+            BitMaskError,
+            (
+                "SATURATED &! USER is not a set of bit names: it says which elements "
+                "to test, not which bits to change."
+            ),
+        ),
+        (
+            lambda: ExampleBitMask.turn_on(np.zeros(2, dtype=np.uint8), "OLDFLAG"),
+            BitMaskError,
+            (
+                "Retired bits of ExampleBitMask cannot be set: ['OLDFLAG'].  They are "
+                "kept only so that the remaining bits do not change position, and so "
+                "that masks written before they were retired can still be read."
+            ),
+        ),
+        (
+            lambda: Full64BitMask.turn_on(np.zeros(2, dtype=np.uint8), "B9"),
+            BitMaskError,
+            (
+                "B9 is bit 9 of Full64BitMask, which does not fit in a value of type "
+                "uint8.  Use Full64BitMask.minimum_dtype() or wider."
+            ),
+        ),
+        (
+            lambda: ImageBitMask.SATURATED.none_of("SATURATED"),
+            BitMaskError,
+            "SATURATED &! SATURATED selects nothing: no element can match it.",
+        ),
+        (
+            lambda: ImageBitMask.parse("SATURATED &"),
+            BitMaskError,
+            (
+                "Cannot parse 'SATURATED &': it ends where a bit name, '*' or '(' was "
+                "expected."
+            ),
+        ),
+        (
+            lambda: ImageBitMask.flagged(np.zeros(2, dtype=np.uint8), flag=3),
+            BitMaskError,
+            (
+                "A flag must be a bit name, a BitSelector or a list of them, not the "
+                "raw value 3.  Use ImageBitMask.from_value() for the bits of an "
+                "integer value."
+            ),
+        ),
+        (
+            lambda: ImageBitMask.NODATA | OtherBitMask.NODATA,
+            BitMaskError,
+            (
+                "The selector <OtherBitMask.NODATA: 0b1> cannot be used with "
+                "ImageBitMask: they are different bit definitions."
+            ),
+        ),
+        (
+            lambda: ImageBitMask(shape=2) | OtherBitMask(shape=2),
+            BitMaskError,
+            (
+                "A mask of OtherBitMask cannot be used with ImageBitMask: they are "
+                "different bit definitions."
+            ),
+        ),
+        (
+            lambda: ImageBitMask().flagged(),
+            BitMaskError,
+            (
+                "This ImageBitMask has no array yet.  Give one to the constructor, "
+                "ImageBitMask(array) or ImageBitMask(shape=...), or set mask.array."
+            ),
+        ),
+        (
+            lambda: np.uint8(3) == ImageBitMask.SATURATED,
+            TypeError,
+            (
+                "A BitSelector cannot be used in a comparison with mask values, since "
+                "comparing or combining raw values with bits by value is error-prone.  "
+                "Test the values with flagged(values, flag=selector), or use "
+                "int(selector) if the combined value is really needed."
+            ),
+        ),
+    ],
+)
+def test_common_error_messages_in_full(cause, error, message):
+    """
+    The most common errors give their whole message, which a short match
+    would not check.
+    """
+    with pytest.raises(error, match=f"^{re.escape(message)}$"):
+        cause()
 
 
 # ----------------------------------------------------------------------

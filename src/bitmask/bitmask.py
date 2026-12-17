@@ -152,6 +152,7 @@ module; ``README.md`` pairs each with its replacement.
 
 import functools
 import hashlib
+import inspect
 import json
 import numbers
 import operator
@@ -168,7 +169,7 @@ from numpy.lib.mixins import NDArrayOperatorsMixin
 
 from astropy.io import fits
 from astropy.table import Table
-from astropy.utils.decorators import deprecated, sharedmethod
+from astropy.utils.decorators import deprecated
 from astropy.utils.exceptions import AstropyDeprecationWarning
 
 __all__ = [
@@ -345,6 +346,15 @@ def _prefix_problem(prefix):
     writes them, so a lower-case prefix would write keywords that the prefix
     then fails to match on reading.
 
+    A prefix also cannot be the stem of a family of standard keywords that end
+    in a number, such as ``NAXIS`` (``NAXIS1``, ``NAXIS2``) or ``CTYPE``:
+    :func:`BitMask.parse_header` reads every keyword made of the prefix and a
+    number, so it would read those as bit definitions.  The families refused
+    are those of the FITS standard (array axes, table columns and random
+    groups), of the FITS WCS papers (in image headers, binary tables and pixel
+    lists, including the ``PCi_j`` forms) and of the SIP distortion convention
+    (``A_p_q``), which :mod:`astropy.wcs` reads.
+
     Parameters
     ----------
     prefix : str
@@ -361,6 +371,25 @@ def _prefix_problem(prefix):
             "characters, each an upper-case letter, digit, hyphen or underscore, so "
             "that the prefix plus a two-digit bit number is a valid 8-character FITS "
             "keyword."
+        )
+    stems = (
+        # The FITS standard: array axes, table columns and random groups.
+        r"NAXIS",
+        r"T(BCOL|FORM|TYPE|UNIT|SCAL|ZERO|NULL|DISP|DIM|DMIN|DMAX|LMIN|LMAX)",
+        r"P(TYPE|SCAL|ZERO)",
+        # The WCS papers: image headers, binary tables and pixel lists.
+        r"C(TYPE|UNIT|RPIX|RVAL|DELT|ROTA|RDER|SYER|NAME)",
+        r"TC(TYP|UNI|RPX|RVL|DLT|ROT|RDE|SYE|NAM)",
+        r"[0-9]+C(TYP|UNI|RPX|RVL|DLT|ROT|RDE|SYE|NAM)",
+        r"(PC|CD|PV|PS|TP|TC|TV|TS)[0-9]+_",
+        # SIP distortion coefficients.
+        r"(A|B|AP|BP)_[0-9]+_",
+    )
+    if any(re.fullmatch(stem, prefix) is not None for stem in stems):
+        return (
+            f"The header keyword prefix {prefix!r} is the stem of standard FITS "
+            f"keywords ({prefix}1, {prefix}2, ...) that a header may already hold, "
+            "which would be read as bit definitions.  Choose another prefix."
         )
     return None
 
@@ -522,6 +551,77 @@ def _and_not(selected, rejected):
     return selected and not rejected
 
 
+def _require_integer_type(values):
+    """
+    Refuse mask values of a non-integer type.
+
+    Parameters
+    ----------
+    values : :class:`numpy.ndarray`, :class:`numpy.integer`
+        The values.
+
+    Raises
+    ------
+    BitMaskError
+        Raised if the values do not have an integer type.
+    """
+    if values.dtype.kind not in "iu":
+        raise BitMaskError(
+            f"Mask values must have an integer type, not {values.dtype}."
+        )
+
+
+def _require_single_integer(value):
+    """
+    Refuse anything but a single Python or :mod:`numpy` integer.
+
+    Parameters
+    ----------
+    value : object
+        The value.
+
+    Raises
+    ------
+    BitMaskError
+        Raised if ``value`` is not an integer, or is a boolean.
+    """
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+        raise BitMaskError(f"Expected a single integer, got {type(value).__name__}.")
+
+
+def _require_same_class(bitmask, item):
+    """
+    Refuse a mask or selector of a class other than a given one.
+
+    Masks and selectors of different classes are never combined, even when
+    the classes declare the same bits, since each class is its own bit
+    definition.
+
+    Parameters
+    ----------
+    bitmask : type
+        The :class:`BitMask` subclass expected.
+    item : :class:`BitMask`, :class:`BitSelector`
+        The mask or selector.
+
+    Raises
+    ------
+    BitMaskError
+        Raised if ``item`` belongs to another class.
+    """
+    if isinstance(item, BitSelector):
+        other = item.bitmask
+        described = f"The selector {item!r}"
+    else:
+        other = type(item)
+        described = f"A mask of {other.__name__}"
+    if other is not bitmask:
+        raise BitMaskError(
+            f"{described} cannot be used with {bitmask.__name__}: they are different "
+            "bit definitions."
+        )
+
+
 def _term_string(term):
     """
     Return one term of a selector as it appears in a selection string.
@@ -591,12 +691,10 @@ def _normalized_terms(bitmask, kind, items):
     BitMaskError
         Raised if a name is not a bit of ``bitmask``, or a term is repeated in
         ``odd_of``, where repeats cancel, or in ``all_of`` so that only one
-        different term is left.
-    TypeError
-        Raised if a selector belongs to another class.
+        different term is left, or a selector belongs to another class.
     """
     flat = []
-    pending = list(bitmask._terms(items))
+    pending = list(_flatten_terms(bitmask, items))
     while len(pending) > 0:
         term = pending.pop(0)
         if (
@@ -647,8 +745,8 @@ def _too_few_terms_error(kind, terms):
         f"{method}() needs at least two different terms, but was given only "
         f"{_term_string(term)}, which is a selection by itself."
     )
-    if isinstance(term, BitSelector) and term._is_set():
-        listed = ", ".join(repr(name) for name in term._terms)
+    if isinstance(term, BitSelector) and term._bit_names() is not None:
+        listed = ", ".join(repr(name) for name in term._bit_names())
         message += f"  To combine its bits, list them: {method}({listed})."
     return BitMaskError(message)
 
@@ -682,8 +780,8 @@ class BitSelector:
 
     A selector says which elements of a mask a method tests, or which bits it
     sets.  It is a logical expression over the bits of an element.  Selectors
-    are not built directly, but from a mask class, with its bit attributes and
-    methods, or from a string with :func:`BitMask.parse`:
+    are usually built from a mask class, with its bit attributes and methods,
+    or from a string with :func:`BitMask.parse`:
 
     .. code-block:: python
 
@@ -697,6 +795,9 @@ class BitSelector:
         B.all_of(B.SATURATED, B.COSMICRAY)  # both bits
         B.odd_of(B.SATURATED, B.COSMICRAY)  # one of them, but not both
         B.from_value(24)  # the bits of a raw value
+
+    The constructor builds the same selectors: ``BitSelector(B, all_of=["SATURATED",
+    "COSMICRAY"])`` is ``B.all_of("SATURATED", "COSMICRAY")``.
 
     A selector holds terms, which are bit names or other selectors, and
     requires any of them, all of them, or an odd number of them to be true of
@@ -729,27 +830,55 @@ class BitSelector:
     any_of : str, :class:`BitSelector`, iterable, optional
         The terms of which at least one must be true: bit names, selectors, or
         iterables of either, which are flattened.
+    all_of : str, :class:`BitSelector`, iterable, optional
+        The terms all of which must be true, at least two different ones, in
+        the same forms.
+    odd_of : str, :class:`BitSelector`, iterable, optional
+        The terms of which an odd number must be true, at least two, none
+        repeated, in the same forms.
     none_of : str, :class:`BitSelector`, iterable, optional
         The terms none of which may be true, in the same forms.
+
+    Only one of ``any_of``, ``all_of`` and ``odd_of`` may be given; a selector
+    given as a term combines them.
 
     Raises
     ------
     BitMaskError
-        Raised if a name is not a bit of ``bitmask``, or the selector
-        provably selects nothing.
+        Raised if more than one of ``any_of``, ``all_of`` and ``odd_of`` is
+        given, no term is given, a name is not a bit of ``bitmask``, a
+        selector of another class is given, ``all_of`` or ``odd_of`` has too
+        few terms, or the selector provably selects nothing.
     TypeError
-        Raised if ``bitmask`` is not a :class:`BitMask` subclass, or a
-        selector of another class is given.
+        Raised if ``bitmask`` is not a :class:`BitMask` subclass.
     """
 
     __slots__ = ("_bitmask", "_kind", "_none_of", "_terms")
+
+    # NOTE: BitMask builds selectors with the public constructor and uses
+    # only two private methods, its side of the interface: _matches(values),
+    # to evaluate a selection, and _bit_names(), to read the names of a plain
+    # set.  Nothing outside this class and its own module-level helpers reads
+    # the attributes above.  This class uses only the public interface of
+    # BitMask, directly or through the shared module-level helpers.
 
     # numpy defers every operation with a selector to the selector's own
     # operators, which raise, rather than treating it as an object scalar.
     __array_ufunc__ = None
 
-    def __init__(self, bitmask, any_of=(), none_of=()):
-        self._build(bitmask, "any", any_of, none_of)
+    def __init__(self, bitmask, any_of=None, *, all_of=None, odd_of=None, none_of=()):
+        given = [
+            (kind, terms)
+            for kind, terms in (("any", any_of), ("all", all_of), ("odd", odd_of))
+            if terms is not None
+        ]
+        if len(given) > 1:
+            raise BitMaskError(
+                "Give only one of any_of, all_of and odd_of.  To combine them, give a "
+                "selector as a term, such as any_of=[B.all_of('A', 'B'), 'C']."
+            )
+        kind, terms = given[0] if len(given) == 1 else ("any", ())
+        self._build(bitmask, kind, terms, none_of)
 
     @classmethod
     def _create(cls, bitmask, kind, terms, none_of=()):
@@ -796,11 +925,10 @@ class BitSelector:
         ------
         BitMaskError
             Raised if a name is not a bit of ``bitmask``, ``all_of`` or
-            ``odd_of`` has fewer than two different terms, or the selector
-            provably selects nothing.
+            ``odd_of`` has fewer than two different terms, a selector of
+            another class is given, or the selector provably selects nothing.
         TypeError
-            Raised if ``bitmask`` is not a :class:`BitMask` subclass, or a
-            selector of another class is given.
+            Raised if ``bitmask`` is not a :class:`BitMask` subclass.
         """
         if not isinstance(bitmask, type) or not issubclass(bitmask, BitMask):
             raise TypeError(f"Expected a BitMask subclass, got {bitmask!r}.")
@@ -829,21 +957,26 @@ class BitSelector:
         """
         return self._bitmask
 
-    def _is_set(self):
+    def _bit_names(self):
         """
-        Determine whether this selector is a plain set of bit names.
+        Return the bit names of a selector that is a plain set of them.
+
+        This is part of the interface :class:`BitMask` uses (see the class
+        notes).
 
         Returns
         -------
-        bool
-            True if it requires any of its terms, all of which are bit names,
-            and has no "none of" part.
+        tuple, None
+            The names, in bit order, if the selector requires any of its
+            terms, all of which are bit names, and has no "none of" part;
+            otherwise None.
         """
-        return (
+        is_set = (
             self._kind == "any"
             and len(self._none_of) == 0
             and all(isinstance(term, str) for term in self._terms)
         )
+        return self._terms if is_set else None
 
     def _names_used(self):
         """
@@ -862,6 +995,9 @@ class BitSelector:
     def _matches(self, values):
         """
         Determine where raw mask values meet this selection.
+
+        This is part of the interface :class:`BitMask` uses (see the class
+        notes).
 
         Parameters
         ----------
@@ -883,13 +1019,14 @@ class BitSelector:
         parts = []
         if len(names) > 0:
             if self._kind == "any":
-                parts.append(_any_set(values, bitmask._combined_value(names, values)))
+                parts.append(_any_set(values, _combined_value(bitmask, names, values)))
             elif self._kind == "all":
-                combined = bitmask._combined_value(names, values)
+                combined = _combined_value(bitmask, names, values)
                 parts.append((values & combined) == combined)
             else:
                 parts.extend(
-                    _any_set(values, bitmask._bit_value(name, values)) for name in names
+                    _any_set(values, _bit_value(bitmask, name, values))
+                    for name in names
                 )
         parts.extend(
             term._matches(values)
@@ -901,7 +1038,7 @@ class BitSelector:
         rejected = [term for term in self._none_of if isinstance(term, str)]
         if len(rejected) > 0:
             out = _and_not(
-                out, _any_set(values, bitmask._combined_value(rejected, values))
+                out, _any_set(values, _combined_value(bitmask, rejected, values))
             )
         for term in self._none_of:
             if isinstance(term, BitSelector):
@@ -973,7 +1110,7 @@ class BitSelector:
                 f"without() removes bits from a set of bit names, which {self} is "
                 "not.  Use none_of() to reject elements where a term is true."
             )
-        removed = set(self._bitmask._names(bits))
+        removed = set(_names(self.bitmask, bits))
         return BitSelector._create(
             self._bitmask,
             "any",
@@ -1026,7 +1163,7 @@ class BitSelector:
         return value
 
     def __int__(self):
-        if not self._is_set():
+        if self._bit_names() is None:
             raise TypeError(
                 f"{self} is not a set of bit names, so it has no single value."
             )
@@ -1035,11 +1172,7 @@ class BitSelector:
     def __or__(self, other):
         if not isinstance(other, BitSelector):
             raise _selector_operand_error("'|'")
-        if other._bitmask is not self._bitmask:
-            raise TypeError(
-                f"Cannot combine bits of {self._bitmask.__name__} and "
-                f"{other._bitmask.__name__}."
-            )
+        _require_same_class(self._bitmask, other)
         return BitSelector._create(self._bitmask, "any", (self, other))
 
     def __ror__(self, other):
@@ -1298,7 +1431,7 @@ class BitPlane(NDArrayOperatorsMixin):
 
     def __getitem__(self, item):
         values = self._array()[item]
-        return (values & type(self._owner)._bit_value(self._name, values)) != 0
+        return (values & _bit_value(type(self._owner), self._name, values)) != 0
 
     def __setitem__(self, item, value):
         self._owner._set_bit(self._name, item, value)
@@ -1575,6 +1708,189 @@ def _flag_type_error(bitmask, item):
     return message
 
 
+# Helpers that both BitMask and BitSelector use.  Each takes the BitMask
+# subclass and uses only its public interface (bits, bit() and its name), so
+# that neither class reaches into the other.
+
+
+def _bit_list(bitmask):
+    """
+    List the declared bits for an error message.
+
+    Retired bits are included, since they can still be named in a
+    selection, and marked, since they cannot be set.
+
+    Parameters
+    ----------
+    bitmask : type
+        The :class:`BitMask` subclass.
+
+    Returns
+    -------
+    str
+        The names in bit order, such as ``"NODATA, BPM, OLDFLAG
+        (retired)"``, or ``"none"``.
+    """
+    names = [
+        f"{key} (retired)" if bit.retired else key for key, bit in bitmask.bits.items()
+    ]
+    return "none" if len(names) == 0 else ", ".join(names)
+
+
+def _flatten_terms(bitmask, bits):
+    """
+    Flatten terms given as names, selectors or iterables into a list.
+
+    Parameters
+    ----------
+    bitmask : type
+        The :class:`BitMask` subclass.
+    bits : str, :class:`BitSelector`, iterable
+        Bit names, selectors, or iterables of either.
+
+    Returns
+    -------
+    list
+        The names and selectors, in the order given.
+
+    Raises
+    ------
+    BitMaskError
+        Raised if a name is not a bit of ``bitmask``, a selector belongs to
+        another class, or an item is neither a name, a selector nor an
+        iterable of them (for example, a number or a boolean array).
+    """
+    terms = []
+    pending = [bits]
+    while len(pending) > 0:
+        item = pending.pop(0)
+        if isinstance(item, str):
+            terms.append(item)
+        elif isinstance(item, BitSelector):
+            _require_same_class(bitmask, item)
+            terms.append(item)
+        elif _is_flag_iterable(item):
+            pending[0:0] = list(item)
+        else:
+            raise BitMaskError(_flag_type_error(bitmask, item))
+    unrecognized = [t for t in terms if isinstance(t, str) and t not in bitmask.bits]
+    if len(unrecognized) > 0:
+        raise BitMaskError(
+            f"Unrecognized bits for {bitmask.__name__}: {unrecognized}.  Valid bits "
+            f"are: {_bit_list(bitmask)}."
+        )
+    return terms
+
+
+def _names(bitmask, bits):
+    """
+    Normalize bits given as names, selectors or iterables to a name list.
+
+    Parameters
+    ----------
+    bitmask : type
+        The :class:`BitMask` subclass.
+    bits : str, :class:`BitSelector`, iterable
+        Bit names, selectors that are plain sets of names, or iterables of
+        either.
+
+    Returns
+    -------
+    list
+        The bit names, in the order given, each once.
+
+    Raises
+    ------
+    BitMaskError
+        Raised as by :func:`_flatten_terms`, or if a selector is not a
+        plain set of names.
+    """
+    names = []
+    for term in _flatten_terms(bitmask, bits):
+        if isinstance(term, str):
+            names.append(term)
+        elif term._bit_names() is not None:
+            names.extend(term._bit_names())
+        else:
+            raise BitMaskError(
+                f"{term} is not a set of bit names, so it cannot be used as a "
+                "list of bits."
+            )
+    return list(dict.fromkeys(names))
+
+
+def _bit_value(bitmask, flag, value):
+    """
+    Return the integer with only a named bit set, typed to match a value.
+
+    For a :mod:`numpy` value, the bit is built in the value's own integer
+    type.  Built as a Python ``int`` instead, bit 63 is ``2**63``, which
+    does not fit in ``int64``, so combining it with an ``int64`` array
+    raises an ``OverflowError``.  Built in ``int64``, it is the sign bit,
+    and the bitwise operations work on it like any other bit.
+
+    Parameters
+    ----------
+    bitmask : type
+        The :class:`BitMask` subclass.
+    flag : str
+        The bit name.
+    value : int, :class:`numpy.integer`, :class:`numpy.ndarray`
+        The value the bit will be combined with.
+
+    Returns
+    -------
+    int, :class:`numpy.integer`
+        The bit, as a Python ``int`` if ``value`` is one and otherwise as
+        a scalar of ``value``'s dtype.
+
+    Raises
+    ------
+    BitMaskError
+        Raised if ``value`` is a :mod:`numpy` value of a non-integer type,
+        or of an integer type too narrow to hold the bit.
+    """
+    position = bitmask.bit(flag)
+    if not isinstance(value, (np.ndarray, np.integer)):
+        # A Python int has unlimited precision, so the shift cannot
+        # overflow.
+        return 1 << position
+    _require_integer_type(value)
+    # The shift itself does not check: past the width of the type it
+    # silently gives zero, which would make the bit read as never set.
+    if position >= np.iinfo(value.dtype).bits:
+        raise BitMaskError(
+            f"{flag} is bit {position} of {bitmask.__name__}, which does not fit in a "
+            f"value of type {value.dtype}.  Use {bitmask.__name__}.minimum_dtype() or "
+            "wider."
+        )
+    return value.dtype.type(1) << value.dtype.type(position)
+
+
+def _combined_value(bitmask, names, value):
+    """
+    Return the integer with the named bits set, typed to match a value.
+
+    Parameters
+    ----------
+    bitmask : type
+        The :class:`BitMask` subclass.
+    names : iterable
+        Bit names.
+    value : int, :class:`numpy.integer`, :class:`numpy.ndarray`
+        The value the bits will be combined with.
+
+    Returns
+    -------
+    int, :class:`numpy.integer`
+        The combined bits, typed as by :func:`_bit_value`.
+    """
+    out = value.dtype.type(0) if isinstance(value, (np.ndarray, np.integer)) else 0
+    for name in names:
+        out = out | _bit_value(bitmask, name, value)
+    return out
+
+
 def _mask_operands(ufunc, inputs):
     """
     Check that the operands of a ufunc are masks of one class.
@@ -1606,11 +1922,7 @@ def _mask_operands(ufunc, inputs):
                 "mask.flagged() for the flagged elements as booleans, or wrap integer "
                 f"values as {cls.__name__}(values)."
             )
-        if type(x) is not cls:
-            raise BitMaskError(
-                f"Cannot combine {cls.__name__} and {type(x).__name__}, which are "
-                "different definitions."
-            )
+        _require_same_class(cls, x)
     return inputs
 
 
@@ -1688,7 +2000,7 @@ def _bit_operation(ufunc, method, inputs, kwargs):
         result_type = dtype
     if ufunc is np.invert and method == "__call__":
         operation = np.bitwise_xor
-        operands = (arrays[0], cls._combined_value(cls.keys(), arrays[0]))
+        operands = (arrays[0], _combined_value(cls, cls.keys(), arrays[0]))
     else:
         # np.invert has no other methods; numpy raises for them itself.
         operation = getattr(ufunc, method)
@@ -1712,24 +2024,160 @@ def _bit_operation(ufunc, method, inputs, kwargs):
     return out[0]
 
 
+class _SharedMethod:
+    """
+    A method of :class:`BitMask` with a class form and an instance form.
+
+    The method is written once, as its class form, which takes raw values as
+    its first argument after the class and has the one docstring describing
+    both forms.  Called on the class, it is that function, bound to the class.
+    Called on an instance, it is the instance form, a function built from the
+    class form by :func:`_reads_array`, :func:`_changes_array` or
+    :func:`_reads_element`, which applies it to the instance's array.
+
+    Parameters
+    ----------
+    function : callable
+        The class form.
+    instance_form : callable
+        The instance form, taking the instance first.
+    """
+
+    def __init__(self, function, instance_form):
+        functools.update_wrapper(self, function)
+        self._function = function
+        self._instance_form = instance_form
+
+    def __get__(self, instance, owner=None):
+        if instance is None:
+            return types.MethodType(self._function, owner)
+        return types.MethodType(self._instance_form, instance)
+
+
+def _instance_signature(function, parameters):
+    """
+    Return the signature of an instance form, for :func:`inspect.signature`.
+
+    Parameters
+    ----------
+    function : callable
+        The class form, whose first two parameters are the class and the raw
+        values.
+    parameters : list, None
+        The instance form's parameters after ``self``.  If None, those of the
+        class form after the raw values.
+
+    Returns
+    -------
+    :class:`inspect.Signature`
+        The signature, starting with ``self``.
+    """
+    signature = inspect.signature(function)
+    if parameters is None:
+        parameters = list(signature.parameters.values())[2:]
+    self_parameter = inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    return signature.replace(parameters=[self_parameter, *parameters])
+
+
+def _reads_array(function):
+    """
+    Make a shared method whose instance form reads the instance's array.
+
+    ``mask.method(*args)`` returns ``Cls.method(mask.array, *args)``.
+
+    Parameters
+    ----------
+    function : callable
+        The class form.
+
+    Returns
+    -------
+    :class:`_SharedMethod`
+        The shared method.
+    """
+
+    @functools.wraps(function)
+    def instance_form(self, *args, **kwargs):
+        return function(type(self), self._require_array(), *args, **kwargs)
+
+    instance_form.__signature__ = _instance_signature(function, None)
+    return _SharedMethod(function, instance_form)
+
+
+def _changes_array(function):
+    """
+    Make a shared method whose instance form changes the instance's array.
+
+    ``mask.method(*args, select=None)`` replaces the selected values of
+    ``mask.array`` with ``Cls.method(values, *args)`` and returns None.
+
+    Parameters
+    ----------
+    function : callable
+        The class form, which returns new values.
+
+    Returns
+    -------
+    :class:`_SharedMethod`
+        The shared method.
+    """
+    parameters = list(inspect.signature(function).parameters.values())[2:]
+    listed = " and ".join(parameter.name for parameter in parameters)
+
+    @functools.wraps(function)
+    def instance_form(self, *args, select=None, **kwargs):
+        if len(args) > len(parameters):
+            raise TypeError(
+                f"mask.{function.__name__}() takes only {listed} by position; give "
+                "select by keyword."
+            )
+        array = self._require_array()
+        # NOTE: None cannot be passed through as the index: numpy reads it as
+        # np.newaxis and would add an axis rather than select everything.
+        _select = Ellipsis if select is None else select
+        array[_select] = function(type(self), array[_select], *args, **kwargs)
+
+    select = inspect.Parameter("select", inspect.Parameter.KEYWORD_ONLY, default=None)
+    instance_form.__signature__ = _instance_signature(function, [*parameters, select])
+    return _SharedMethod(function, instance_form)
+
+
+def _reads_element(function):
+    """
+    Make a shared method whose instance form reads one element of the
+    instance's array.
+
+    ``mask.method(index)`` returns ``Cls.method(mask.array[index])``.
+
+    Parameters
+    ----------
+    function : callable
+        The class form, which takes a single value.
+
+    Returns
+    -------
+    :class:`_SharedMethod`
+        The shared method.
+    """
+
+    @functools.wraps(function)
+    def instance_form(self, index):
+        return function(type(self), self._require_array()[index])
+
+    index = inspect.Parameter("index", inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    instance_form.__signature__ = _instance_signature(function, [index])
+    return _SharedMethod(function, instance_form)
+
+
 class BitMaskMeta(type):
     """
     The metaclass of :class:`BitMask`.
 
-    It does two things:
-
-    - **It fixes the definition.**  After a class is created, its ``bits``,
-      its ``prefix`` and its bit attributes (``ImageBitMask.SATURATED``),
-      including those inherited, cannot be reassigned or deleted, since that
-      would bypass the checks made when the class was declared.  Declare a
-      new subclass instead.
-    - **It holds the class forms of the shared methods.**  ``flagged``,
-      ``flagged_bits``, ``turn_on``, ``turn_off``, ``toggle``, ``consolidate``,
-      ``unpack`` and ``undeclared`` are each an
-      :class:`astropy.utils.decorators.sharedmethod` of :class:`BitMask`.
-      Called on the class, they operate on a raw array given as the first
-      argument, and are the methods defined here; called on an instance, they
-      operate on its array, and are defined by :class:`BitMask`.
+    It fixes the definition.  After a class is created, its ``bits``, its
+    ``prefix`` and its bit attributes (``ImageBitMask.SATURATED``), including
+    those inherited, cannot be reassigned or deleted, since that would bypass
+    the checks made when the class was declared.  Declare a new subclass
+    instead.
 
     A mask class that needs another metaclass as well has to use one derived
     from both.
@@ -1750,283 +2198,6 @@ class BitMaskMeta(type):
                 "when its class is declared."
             )
         super().__delattr__(name)
-
-    def flagged(cls, array, flag=None, invert=False):
-        """
-        Determine where a selection is met, in raw values.
-
-        This is the class form; on an instance, ``mask.flagged(flag=...)``
-        tests the instance's array.
-
-        Parameters
-        ----------
-        array : int, array-like
-            The mask value or values to test.  Anything :func:`numpy.asarray`
-            turns into an integer array is accepted.
-        flag : str, list, :class:`BitSelector`, optional
-            The selection: a name or a list of names or selectors, any of
-            which must be true, or a selector, built from the class or parsed
-            from a string by :func:`parse`.  If None, every declared bit is
-            tested, retired ones included, so the result reports whether a
-            value is flagged at all.  Undeclared bits are never tested.
-        invert : bool, optional
-            Return where the selection is *not* met instead.
-
-        Returns
-        -------
-        bool, :class:`numpy.ndarray`
-            True where the selection is met (for a list of bits, where any of
-            them is set), or the opposite with ``invert``.
-
-        Raises
-        ------
-        BitMaskError
-            Raised if a name is not a bit of this class, or the values are not
-            integers, or a selected bit does not fit in their type.
-        """
-        values = cls._values(array)
-        if flag is None and len(cls.all_keys()) == 0:
-            if np.ndim(values) > 0:
-                return np.full(np.shape(values), invert, dtype=bool)
-            return invert
-        out = cls._selector(flag)._matches(values)
-        if not isinstance(out, np.ndarray):
-            return out != invert
-        if invert:
-            np.logical_not(out, out=out)
-        return out
-
-    def flagged_bits(cls, value):
-        """
-        Return the names of the bits set in a single mask value.
-
-        This is the class form; on an instance, ``mask.flagged_bits(index)``
-        reports one element of the instance's array.
-
-        Parameters
-        ----------
-        value : int
-            A single mask value.
-
-        Returns
-        -------
-        list
-            The names of the declared bits that are set, in bit order,
-            retired ones included.
-
-        Raises
-        ------
-        BitMaskError
-            Raised if the value is not a single integer, or if a declared bit
-            does not fit in its type.
-        """
-        if isinstance(value, (bool, np.bool_)) or not isinstance(
-            value, (int, np.integer)
-        ):
-            raise BitMaskError(
-                f"Expected a single integer, got {type(value).__name__}."
-            )
-        # NOTE: Only zero has no bits set.  A negative value is not empty: in a
-        # signed mask, it is one with the sign bit set.
-        if value == 0:
-            return []
-        return [
-            key for key in cls.all_keys() if (value & cls._bit_value(key, value)) != 0
-        ]
-
-    def turn_on(cls, array, flag):
-        """
-        Set bits in raw values.
-
-        This is the class form; on an instance, ``mask.turn_on(flag,
-        select=...)`` changes the instance's array in place.
-
-        Parameters
-        ----------
-        array : int, array-like
-            The mask value or values.  They are not changed.
-        flag : str, list, :class:`BitSelector`
-            The bits to set.  A selector must be a plain set of names, and a
-            retired bit cannot be set.
-
-        Returns
-        -------
-        int, :class:`numpy.ndarray`
-            The new values, with the input type preserved.
-
-        Raises
-        ------
-        BitMaskError
-            Raised if a bit is not a bit of this class, or is retired, or does
-            not fit in the values' type, or the values are not integers.
-        """
-        values = cls._values(array)
-        selector = cls._writable_selector(flag, allow_retired=False)
-        return values | cls._combined_value(selector._terms, values)
-
-    def turn_off(cls, array, flag):
-        """
-        Clear bits in raw values.
-
-        This is the class form; on an instance, ``mask.turn_off(flag,
-        select=...)`` changes the instance's array in place.
-
-        Parameters
-        ----------
-        array : int, array-like
-            The mask value or values.  They are not changed.
-        flag : str, list, :class:`BitSelector`
-            The bits to clear.  A selector must be a plain set of names.
-            Retired bits can be cleared.
-
-        Returns
-        -------
-        int, :class:`numpy.ndarray`
-            The new values, with the input type preserved.
-
-        Raises
-        ------
-        BitMaskError
-            Raised if a bit is not a bit of this class or does not fit in the
-            values' type, or the values are not integers.
-        """
-        values = cls._values(array)
-        selector = cls._writable_selector(flag, allow_retired=True)
-        return values & ~cls._combined_value(selector._terms, values)
-
-    def toggle(cls, array, flag):
-        """
-        Invert bits in raw values.
-
-        This is the class form; on an instance, ``mask.toggle(flag,
-        select=...)`` changes the instance's array in place.
-
-        Parameters
-        ----------
-        array : int, array-like
-            The mask value or values.  They are not changed.
-        flag : str, list, :class:`BitSelector`
-            The bits to invert.  A selector must be a plain set of names,
-            and a retired bit cannot be toggled, since that could set it.
-
-        Returns
-        -------
-        int, :class:`numpy.ndarray`
-            The new values, with the input type preserved.
-
-        Raises
-        ------
-        BitMaskError
-            Raised if a bit is not a bit of this class, or is retired, or does
-            not fit in the values' type, or the values are not integers.
-        """
-        values = cls._values(array)
-        selector = cls._writable_selector(flag, allow_retired=False)
-        return values ^ cls._combined_value(selector._terms, values)
-
-    def consolidate(cls, array, flag, consolidated_flag):
-        """
-        Set one bit wherever any of the selected bits is set, in raw values.
-
-        This is the class form; on an instance, ``mask.consolidate(flag,
-        consolidated_flag, select=...)`` changes the instance's array in
-        place.
-
-        Parameters
-        ----------
-        array : int, array-like
-            The mask value or values.  They are not changed.
-        flag : str, list, :class:`BitSelector`
-            The bits to look for, as for :func:`flagged`.
-        consolidated_flag : str, list, :class:`BitSelector`
-            The bit to set where any of them is found, as for
-            :func:`turn_on`.
-
-        Returns
-        -------
-        int, :class:`numpy.ndarray`
-            The new values, with the input type preserved.
-
-        Raises
-        ------
-        BitMaskError
-            Raised as by :func:`flagged` and :func:`turn_on`.
-        """
-        values = cls._values(array)
-        where = cls.flagged(values, flag=flag)
-        turned_on = cls.turn_on(values, consolidated_flag)
-        if isinstance(values, np.ndarray):
-            return np.where(where, turned_on, values)
-        return turned_on if where else values
-
-    def unpack(cls, array, flag=None):
-        """
-        Return one boolean array per bit, from raw values.
-
-        This is the class form; on an instance, ``mask.unpack(flag=...)``
-        unpacks the instance's array.
-
-        Parameters
-        ----------
-        array : int, array-like
-            The mask value or values.
-        flag : str, list, :class:`BitSelector`, optional
-            The bits to unpack.  A selector must be a plain set of names.
-            If None, every declared bit is unpacked, retired ones included.
-
-        Returns
-        -------
-        tuple
-            One boolean array per bit, in the order given (bit order for a
-            selector or None).
-
-        Raises
-        ------
-        BitMaskError
-            Raised as by :func:`flagged`.
-        """
-        values = cls._values(array)
-        if flag is None:
-            names = cls.all_keys()
-        elif isinstance(flag, BitSelector):
-            names = list(cls._writable_selector(flag, allow_retired=True)._terms)
-        else:
-            names = cls._names(flag)
-        return tuple(cls.flagged(values, flag=name) for name in names)
-
-    def undeclared(cls, array):
-        """
-        Determine where bits are set that this class does not declare, in raw
-        values.
-
-        These are bits at a reserved position or beyond the last declared
-        bit.  :func:`flagged` and the other methods ignore them.
-
-        This is the class form; on an instance, ``mask.undeclared()`` checks
-        the instance's array.
-
-        Parameters
-        ----------
-        array : int, array-like
-            The mask value or values to check.
-
-        Returns
-        -------
-        bool, :class:`numpy.ndarray`
-            True where an undeclared bit is set.
-
-        Raises
-        ------
-        BitMaskError
-            Raised if the values are not integers.
-        """
-        values = cls._values(array)
-        stray = ~cls._declared_value(values)
-        if not isinstance(values, np.ndarray):
-            return (values & stray) != 0
-        out = np.empty(values.shape, dtype=bool)
-        np.bitwise_and(values, stray, out=out, casting="unsafe")
-        return out
 
 
 class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
@@ -2119,6 +2290,13 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
     """
     The value with every declared bit set, retired ones included.
     """
+
+    # NOTE: This class and its metaclass build selectors with the public
+    # BitSelector constructor, evaluate them with selector._matches(values),
+    # and read the names of a plain set with selector._bit_names().  They use
+    # no other part of BitSelector.  Argument handling and bit values shared
+    # with BitSelector are module-level helpers (_flatten_terms, _names,
+    # _bit_value, _combined_value, _bit_list).
 
     def __init_subclass__(cls, **kwargs):
         """
@@ -2223,11 +2401,7 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         BitMaskError
             Raised if the flag is not declared.
         """
-        if flag not in cls.bits:
-            raise BitMaskError(
-                f"{flag} is not a bit of {cls.__name__}.  Valid bits are: {cls.keys()}."
-            )
-        return cls.bits[flag].retired
+        return cls._declared_bit(flag).retired
 
     @classmethod
     def bit(cls, flag):
@@ -2253,11 +2427,34 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         BitMaskError
             Raised if the flag is not declared.
         """
+        return cls._declared_bit(flag).position
+
+    @classmethod
+    def _declared_bit(cls, flag):
+        """
+        Return the declaration of a named bit.
+
+        Parameters
+        ----------
+        flag : str
+            The bit name.
+
+        Returns
+        -------
+        :class:`Bit`
+            The bit's declaration.
+
+        Raises
+        ------
+        BitMaskError
+            Raised if the flag is not declared.
+        """
         if flag not in cls.bits:
             raise BitMaskError(
-                f"{flag} is not a bit of {cls.__name__}.  Valid bits are: {cls.keys()}."
+                f"{flag} is not a bit of {cls.__name__}.  Valid bits are: "
+                f"{_bit_list(cls)}."
             )
-        return cls.bits[flag].position
+        return cls.bits[flag]
 
     @classmethod
     def keys(cls):
@@ -2360,9 +2557,7 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
             Raised if a name is not a bit of this class, or the class declares
             no bits.
         """
-        return BitSelector._create(
-            cls, "any", cls.all_keys() if len(bits) == 0 else bits
-        )
+        return BitSelector(cls, any_of=cls.all_keys() if len(bits) == 0 else bits)
 
     @classmethod
     def all_of(cls, *bits):
@@ -2390,7 +2585,7 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
             than two different terms: ``all_of(B.SATURATED | B.COSMICRAY)``
             has only one, which would select elements with either bit.
         """
-        return BitSelector._create(cls, "all", bits)
+        return BitSelector(cls, all_of=bits)
 
     @classmethod
     def odd_of(cls, *bits):
@@ -2419,7 +2614,7 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
             Raised if a name is not a bit of this class, a term is repeated,
             or there are fewer than two terms.
         """
-        return BitSelector._create(cls, "odd", bits)
+        return BitSelector(cls, odd_of=bits)
 
     @classmethod
     def from_value(cls, value):
@@ -2447,12 +2642,7 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
             would select nothing), is a negative Python ``int``, or has bits
             set that this class does not declare.
         """
-        if isinstance(value, (bool, np.bool_)) or not isinstance(
-            value, (int, np.integer)
-        ):
-            raise BitMaskError(
-                f"Expected a single integer, got {type(value).__name__}."
-            )
+        _require_single_integer(value)
         _value = int(value)
         if _value < 0 and isinstance(value, np.signedinteger):
             _value += 1 << np.iinfo(value.dtype).bits
@@ -2540,92 +2730,6 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         return selection
 
     @classmethod
-    def _terms(cls, bits):
-        """
-        Flatten terms given as names, selectors or iterables into a list.
-
-        Parameters
-        ----------
-        bits : str, :class:`BitSelector`, iterable
-            Bit names, selectors, or iterables of either.
-
-        Returns
-        -------
-        list
-            The names and selectors, in the order given.
-
-        Raises
-        ------
-        BitMaskError
-            Raised if a name is not a bit of this class, or an item is neither
-            a name, a selector nor an iterable of them (for example, a number
-            or a boolean array).
-        TypeError
-            Raised if a selector belongs to another class.
-        """
-        terms = []
-        pending = [bits]
-        while len(pending) > 0:
-            item = pending.pop(0)
-            if isinstance(item, str):
-                terms.append(item)
-            elif isinstance(item, BitSelector):
-                if item._bitmask is not cls:
-                    raise TypeError(
-                        f"{item!r} selects bits of {item._bitmask.__name__}, not "
-                        f"{cls.__name__}."
-                    )
-                terms.append(item)
-            elif _is_flag_iterable(item):
-                pending[0:0] = list(item)
-            else:
-                raise BitMaskError(_flag_type_error(cls, item))
-        unrecognized = [t for t in terms if isinstance(t, str) and t not in cls.bits]
-        if len(unrecognized) > 0:
-            raise BitMaskError(
-                f"Unrecognized bits for {cls.__name__}: {unrecognized}.  Valid bits "
-                f"are: {cls.keys()}."
-            )
-        return terms
-
-    @classmethod
-    def _names(cls, bits):
-        """
-        Normalize bits given as names, selectors or iterables to a name list.
-
-        Parameters
-        ----------
-        bits : str, :class:`BitSelector`, iterable
-            Bit names, selectors that are plain sets of names, or iterables of
-            either.
-
-        Returns
-        -------
-        list
-            The bit names, in the order given, each once.
-
-        Raises
-        ------
-        BitMaskError
-            Raised as by :func:`_terms`, or if a selector is not a plain set of
-            names.
-        TypeError
-            Raised if a selector belongs to another class.
-        """
-        names = []
-        for term in cls._terms(bits):
-            if isinstance(term, str):
-                names.append(term)
-            elif term._is_set():
-                names.extend(term._terms)
-            else:
-                raise BitMaskError(
-                    f"{term} is not a set of bit names, so it cannot be used as a "
-                    "list of bits."
-                )
-        return list(dict.fromkeys(names))
-
-    @classmethod
     def _selector(cls, flag):
         """
         Normalize a ``flag`` argument to a selector of this class.
@@ -2643,16 +2747,12 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         if flag is None:
             return cls.any_of()
         if isinstance(flag, BitSelector):
-            if flag._bitmask is not cls:
-                raise TypeError(
-                    f"{flag!r} selects bits of {flag._bitmask.__name__}, not "
-                    f"{cls.__name__}."
-                )
+            _require_same_class(cls, flag)
             return flag
         return BitSelector(cls, any_of=flag)
 
     @classmethod
-    def _writable_selector(cls, flag, allow_retired):
+    def _set_of_names(cls, flag, allow_retired):
         """
         Normalize a ``flag`` argument naming bits to set, clear or invert.
 
@@ -2665,8 +2765,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
 
         Returns
         -------
-        :class:`BitSelector`
-            The selector, which is a plain set of bit names.
+        tuple
+            The bit names, in bit order.
 
         Raises
         ------
@@ -2677,13 +2777,14 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         if flag is None:
             raise BitMaskError("Name the bits to change.")
         selector = cls._selector(flag)
-        if not selector._is_set():
+        names = selector._bit_names()
+        if names is None:
             raise BitMaskError(
                 f"{selector} is not a set of bit names: it says which elements to "
                 "test, not which bits to change."
             )
         if not allow_retired:
-            retired = [name for name in selector._terms if cls.is_retired(name)]
+            retired = [name for name in names if cls.is_retired(name)]
             if len(retired) > 0:
                 raise BitMaskError(
                     f"Retired bits of {cls.__name__} cannot be set: {retired}.  They "
@@ -2691,7 +2792,7 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
                     "and so that masks written before they were retired can still be "
                     "read."
                 )
-        return selector
+        return names
 
     # ------------------------------------------------------------------
     # Values
@@ -2722,89 +2823,11 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         if isinstance(array, (int, np.integer)):
             return array
         if isinstance(array, BitMask):
-            if type(array) is not cls:
-                raise BitMaskError(
-                    f"A {type(array).__name__} mask cannot be interpreted by "
-                    f"{cls.__name__}."
-                )
+            _require_same_class(cls, array)
             return array._require_array()
         values = array if isinstance(array, np.ndarray) else np.asarray(array)
-        if values.dtype.kind not in "iu":
-            raise BitMaskError(
-                f"Mask values must have an integer type, not {values.dtype}."
-            )
+        _require_integer_type(values)
         return values
-
-    @classmethod
-    def _bit_value(cls, flag, value):
-        """
-        Return the integer with only a named bit set, typed to match a value.
-
-        For a :mod:`numpy` value, the bit is built in the value's own integer
-        type.  Built as a Python ``int`` instead, bit 63 is ``2**63``, which
-        does not fit in ``int64``, so combining it with an ``int64`` array
-        raises an ``OverflowError``.  Built in ``int64``, it is the sign bit,
-        and the bitwise operations work on it like any other bit.
-
-        Parameters
-        ----------
-        flag : str
-            The bit name.
-        value : int, :class:`numpy.integer`, :class:`numpy.ndarray`
-            The value the bit will be combined with.
-
-        Returns
-        -------
-        int, :class:`numpy.integer`
-            The bit, as a Python ``int`` if ``value`` is one and otherwise as
-            a scalar of ``value``'s dtype.
-
-        Raises
-        ------
-        BitMaskError
-            Raised if ``value`` is a :mod:`numpy` value of a non-integer type,
-            or of an integer type too narrow to hold the bit.
-        """
-        position = cls.bit(flag)
-        if not isinstance(value, (np.ndarray, np.integer)):
-            # A Python int has unlimited precision, so the shift cannot
-            # overflow.
-            return 1 << position
-        if value.dtype.kind not in "iu":
-            raise BitMaskError(
-                f"Mask values must have an integer type, not {value.dtype}."
-            )
-        # The shift itself does not check: past the width of the type it
-        # silently gives zero, which would make the bit read as never set.
-        if position >= np.iinfo(value.dtype).bits:
-            raise BitMaskError(
-                f"{flag} is bit {position} of {cls.__name__}, which does not fit in a "
-                f"value of type {value.dtype}.  Use {cls.__name__}.minimum_dtype() or "
-                "wider."
-            )
-        return value.dtype.type(1) << value.dtype.type(position)
-
-    @classmethod
-    def _combined_value(cls, names, value):
-        """
-        Return the integer with the named bits set, typed to match a value.
-
-        Parameters
-        ----------
-        names : iterable
-            Bit names.
-        value : int, :class:`numpy.integer`, :class:`numpy.ndarray`
-            The value the bits will be combined with.
-
-        Returns
-        -------
-        int, :class:`numpy.integer`
-            The combined bits, typed as by :func:`_bit_value`.
-        """
-        out = value.dtype.type(0) if isinstance(value, (np.ndarray, np.integer)) else 0
-        for name in names:
-            out = out | cls._bit_value(name, value)
-        return out
 
     @classmethod
     def _declared_value(cls, value):
@@ -2826,8 +2849,8 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         if not isinstance(value, (np.ndarray, np.integer)):
             return cls.max_value
         width = np.iinfo(value.dtype).bits
-        return cls._combined_value(
-            [key for key in cls.all_keys() if cls.bit(key) < width], value
+        return _combined_value(
+            cls, [key for key in cls.all_keys() if cls.bit(key) < width], value
         )
 
     @classmethod
@@ -2889,202 +2912,320 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         return mask
 
     # ------------------------------------------------------------------
-    # The shared methods: these are the instance forms.  The class forms,
-    # which take raw values, are defined by BitMaskMeta.
+    # The shared methods.  Each is written once, as its class form, on raw
+    # values; _SharedMethod builds the instance form, on the instance's
+    # array, and the one docstring describes both.
     # ------------------------------------------------------------------
-    @sharedmethod
-    def flagged(self, flag=None, invert=False):
+    @_reads_array
+    def flagged(cls, array, flag=None, invert=False):
         """
-        Determine where any of the selected bits is set.
+        Determine where a selection is met.
 
-        Called on an instance, as here, it tests the instance's array.  Called
-        on the class, ``ImageBitMask.flagged(array, flag=None, invert=False)``
-        tests the raw values given first; see :func:`BitMaskMeta.flagged`.
+        Called on the class, ``ImageBitMask.flagged(array, flag=None,
+        invert=False)`` tests the raw values given first.  Called on an
+        instance, ``mask.flagged(flag=None, invert=False)`` tests the
+        instance's array.
 
         Parameters
         ----------
+        array : int, array-like
+            Class form only: the mask value or values to test.  Anything
+            :func:`numpy.asarray` turns into an integer array is accepted.
         flag : str, list, :class:`BitSelector`, optional
-            The bits to test: a name, a list of names or selectors, or a
-            selector, which may also give bits that must not be set.  If None,
-            every declared bit is tested, retired ones included.
+            The selection: a name or a list of names or selectors, any of
+            which must be true, or a selector, built from the class or parsed
+            from a string by :func:`parse`.  If None, every declared bit is
+            tested, retired ones included, so the result reports whether a
+            value is flagged at all.  Undeclared bits are never tested.
         invert : bool, optional
             Return where the selection is *not* met instead.
 
         Returns
         -------
-        :class:`numpy.ndarray`, :class:`numpy.bool`
-            True where any of the selected bits is set, or the opposite with
-            ``invert``.
+        bool, :class:`numpy.bool`, :class:`numpy.ndarray`
+            True where the selection is met (for a list of bits, where any of
+            them is set), or the opposite with ``invert``.
 
         Raises
         ------
         BitMaskError
-            Raised if the instance has no array, or as for the class form.
+            Raised if a name is not a bit of this class, the values are not
+            integers, a selected bit does not fit in their type, or an
+            instance has no array.
         """
-        return type(self).flagged(self._require_array(), flag=flag, invert=invert)
+        values = cls._values(array)
+        if flag is None and len(cls.all_keys()) == 0:
+            if np.ndim(values) > 0:
+                return np.full(np.shape(values), invert, dtype=bool)
+            return invert
+        out = cls._selector(flag)._matches(values)
+        if not isinstance(out, np.ndarray):
+            return out != invert
+        if invert:
+            np.logical_not(out, out=out)
+        return out
 
-    @sharedmethod
-    def flagged_bits(self, index):
+    @_reads_element
+    def flagged_bits(cls, value):
         """
-        Return the names of the bits set at one element.
+        Return the names of the bits set in one mask value.
 
-        Called on an instance, as here, it reports one element of the
-        instance's array.  Called on the class,
-        ``ImageBitMask.flagged_bits(value)`` reports a single raw value; see
-        :func:`BitMaskMeta.flagged_bits`.
+        Called on the class, ``ImageBitMask.flagged_bits(value)`` reports a
+        single raw value.  Called on an instance, ``mask.flagged_bits(index)``
+        reports the element of the instance's array at ``index``.
 
         Parameters
         ----------
+        value : int
+            Class form only: a single mask value.
         index : int, tuple
-            Index of the element to report.
+            Instance form only: the index of the element to report.
 
         Returns
         -------
         list
-            The names of the bits that are set there, in bit order.
-        """
-        return type(self).flagged_bits(self._require_array()[index])
+            The names of the declared bits that are set, in bit order,
+            retired ones included.
 
-    def _change(self, method, select, *args):
+        Raises
+        ------
+        BitMaskError
+            Raised if the value is not a single integer, a declared bit does
+            not fit in its type, or an instance has no array.
         """
-        Apply a class method that changes values, in place.
+        _require_single_integer(value)
+        # NOTE: Only zero has no bits set.  A negative value is not empty: in a
+        # signed mask, it is one with the sign bit set.
+        if value == 0:
+            return []
+        return [
+            key for key in cls.all_keys() if (value & _bit_value(cls, key, value)) != 0
+        ]
+
+    @_changes_array
+    def turn_on(cls, array, flag):
+        """
+        Set bits.
+
+        Called on the class, ``ImageBitMask.turn_on(array, flag)`` returns new
+        values and leaves ``array`` unchanged.  Called on an instance,
+        ``mask.turn_on(flag, select=None)`` changes the instance's array in
+        place and returns None; ``mask.SATURATED[select] = True`` is a shorter
+        way to set one bit.
 
         Parameters
         ----------
-        method : str
-            The name of the class method.
-        select : array-like, int, tuple, slice, None
-            Where to apply it; None means everywhere.
-        *args
-            The method's arguments after the values.
-        """
-        array = self._require_array()
-        # NOTE: None cannot be passed through as the index: numpy reads it as
-        # np.newaxis and would add an axis rather than select everything.
-        _select = Ellipsis if select is None else select
-        array[_select] = getattr(type(self), method)(array[_select], *args)
-
-    @sharedmethod
-    def turn_on(self, flag, select=None):
-        """
-        Set bits, in place.
-
-        Called on an instance, as here, it changes the instance's array and
-        returns None.  Called on the class, ``ImageBitMask.turn_on(array,
-        flag)`` returns new raw values; see :func:`BitMaskMeta.turn_on`.
-        ``mask.SATURATED[select] = True`` is a shorter way to set one bit.
-
-        Parameters
-        ----------
+        array : int, array-like
+            Class form only: the mask value or values.
         flag : str, list, :class:`BitSelector`
             The bits to set.  A selector must be a plain set of names, and a
             retired bit cannot be set.
         select : array-like, int, tuple, slice, optional
-            A boolean array or an index selecting where to set them.  If None,
-            everywhere.
-        """
-        self._change("turn_on", select, flag)
+            Instance form only, by keyword: a boolean array or an index
+            selecting where to set them.  If None, everywhere.
 
-    @sharedmethod
-    def turn_off(self, flag, select=None):
-        """
-        Clear bits, in place.
+        Returns
+        -------
+        int, :class:`numpy.ndarray`, None
+            The class form returns the new values, with the input type
+            preserved; the instance form returns None.
 
-        Called on an instance, as here, it changes the instance's array and
-        returns None.  Called on the class, ``ImageBitMask.turn_off(array,
-        flag)`` returns new raw values; see :func:`BitMaskMeta.turn_off`.
+        Raises
+        ------
+        BitMaskError
+            Raised if a bit is not a bit of this class, or is retired, or does
+            not fit in the values' type, the values are not integers, or an
+            instance has no array.
+        """
+        values = cls._values(array)
+        names = cls._set_of_names(flag, allow_retired=False)
+        return values | _combined_value(cls, names, values)
+
+    @_changes_array
+    def turn_off(cls, array, flag):
+        """
+        Clear bits.
+
+        Called on the class, ``ImageBitMask.turn_off(array, flag)`` returns
+        new values and leaves ``array`` unchanged.  Called on an instance,
+        ``mask.turn_off(flag, select=None)`` changes the instance's array in
+        place and returns None.
 
         Parameters
         ----------
+        array : int, array-like
+            Class form only: the mask value or values.
         flag : str, list, :class:`BitSelector`
             The bits to clear.  A selector must be a plain set of names.
             Retired bits can be cleared.
         select : array-like, int, tuple, slice, optional
-            A boolean array or an index selecting where to clear them.  If
-            None, everywhere.
-        """
-        self._change("turn_off", select, flag)
+            Instance form only, by keyword: a boolean array or an index
+            selecting where to clear them.  If None, everywhere.
 
-    @sharedmethod
-    def toggle(self, flag, select=None):
-        """
-        Invert bits, in place.
+        Returns
+        -------
+        int, :class:`numpy.ndarray`, None
+            The class form returns the new values, with the input type
+            preserved; the instance form returns None.
 
-        Called on an instance, as here, it changes the instance's array and
-        returns None.  Called on the class, ``ImageBitMask.toggle(array,
-        flag)`` returns new raw values; see :func:`BitMaskMeta.toggle`.
+        Raises
+        ------
+        BitMaskError
+            Raised if a bit is not a bit of this class or does not fit in the
+            values' type, the values are not integers, or an instance has no
+            array.
+        """
+        values = cls._values(array)
+        names = cls._set_of_names(flag, allow_retired=True)
+        return values & ~_combined_value(cls, names, values)
+
+    @_changes_array
+    def toggle(cls, array, flag):
+        """
+        Invert bits.
+
+        Called on the class, ``ImageBitMask.toggle(array, flag)`` returns new
+        values and leaves ``array`` unchanged.  Called on an instance,
+        ``mask.toggle(flag, select=None)`` changes the instance's array in
+        place and returns None.
 
         Parameters
         ----------
+        array : int, array-like
+            Class form only: the mask value or values.
         flag : str, list, :class:`BitSelector`
             The bits to invert.  A selector must be a plain set of names,
-            and a retired bit cannot be toggled.
+            and a retired bit cannot be toggled, since that could set it.
         select : array-like, int, tuple, slice, optional
-            A boolean array or an index selecting where to invert them.  If
-            None, everywhere.
-        """
-        self._change("toggle", select, flag)
+            Instance form only, by keyword: a boolean array or an index
+            selecting where to invert them.  If None, everywhere.
 
-    @sharedmethod
-    def consolidate(self, flag, consolidated_flag, select=None):
-        """
-        Set one bit wherever any of the selected bits is set, in place.
+        Returns
+        -------
+        int, :class:`numpy.ndarray`, None
+            The class form returns the new values, with the input type
+            preserved; the instance form returns None.
 
-        Called on an instance, as here, it changes the instance's array and
-        returns None.  Called on the class, ``ImageBitMask.consolidate(array,
-        flag, consolidated_flag)`` returns new raw values; see
-        :func:`BitMaskMeta.consolidate`.
+        Raises
+        ------
+        BitMaskError
+            Raised if a bit is not a bit of this class, or is retired, or does
+            not fit in the values' type, the values are not integers, or an
+            instance has no array.
+        """
+        values = cls._values(array)
+        names = cls._set_of_names(flag, allow_retired=False)
+        return values ^ _combined_value(cls, names, values)
+
+    @_changes_array
+    def consolidate(cls, array, flag, consolidated_flag):
+        """
+        Set one bit wherever a selection is met.
+
+        Called on the class, ``ImageBitMask.consolidate(array, flag,
+        consolidated_flag)`` returns new values and leaves ``array``
+        unchanged.  Called on an instance, ``mask.consolidate(flag,
+        consolidated_flag, select=None)`` changes the instance's array in
+        place and returns None.
 
         Parameters
         ----------
+        array : int, array-like
+            Class form only: the mask value or values.
         flag : str, list, :class:`BitSelector`
-            The bits to look for.
+            The selection, as for :func:`flagged`.
         consolidated_flag : str, list, :class:`BitSelector`
-            The bit to set where any of them is found.
+            The bit to set where the selection is met, as for
+            :func:`turn_on`.
         select : array-like, int, tuple, slice, optional
-            A boolean array or an index limiting where to look.  If None,
-            everywhere.
-        """
-        self._change("consolidate", select, flag, consolidated_flag)
+            Instance form only, by keyword: a boolean array or an index
+            limiting where to look.  If None, everywhere.
 
-    @sharedmethod
-    def unpack(self, flag=None):
+        Returns
+        -------
+        int, :class:`numpy.ndarray`, None
+            The class form returns the new values, with the input type
+            preserved; the instance form returns None.
+
+        Raises
+        ------
+        BitMaskError
+            Raised as by :func:`flagged` and :func:`turn_on`.
+        """
+        values = cls._values(array)
+        where = cls.flagged(values, flag=flag)
+        turned_on = cls.turn_on(values, consolidated_flag)
+        if isinstance(values, np.ndarray):
+            return np.where(where, turned_on, values)
+        return turned_on if where else values
+
+    @_reads_array
+    def unpack(cls, array, flag=None):
         """
         Return one boolean array per bit.
 
-        Called on an instance, as here, it unpacks the instance's array.
         Called on the class, ``ImageBitMask.unpack(array, flag=None)`` unpacks
-        raw values; see :func:`BitMaskMeta.unpack`.
+        raw values.  Called on an instance, ``mask.unpack(flag=None)`` unpacks
+        the instance's array.
 
         Parameters
         ----------
+        array : int, array-like
+            Class form only: the mask value or values.
         flag : str, list, :class:`BitSelector`, optional
-            The bits to unpack.  If None, every declared bit, retired ones
-            included.
+            The bits to unpack.  A selector must be a plain set of names.
+            If None, every declared bit is unpacked, retired ones included.
 
         Returns
         -------
         tuple
-            One boolean array per bit.
-        """
-        return type(self).unpack(self._require_array(), flag=flag)
+            One boolean array per bit, in the order given (bit order for a
+            selector or None).
 
-    @sharedmethod
-    def undeclared(self):
+        Raises
+        ------
+        BitMaskError
+            Raised as by :func:`flagged`.
+        """
+        values = cls._values(array)
+        if flag is None:
+            names = cls.all_keys()
+        elif isinstance(flag, BitSelector):
+            names = list(cls._set_of_names(flag, allow_retired=True))
+        else:
+            names = _names(cls, flag)
+        return tuple(cls.flagged(values, flag=name) for name in names)
+
+    @_reads_array
+    def undeclared(cls, array):
         """
         Determine where bits are set that the class does not declare.
 
-        Called on an instance, as here, it checks the instance's array.
-        Called on the class, ``ImageBitMask.undeclared(array)`` checks raw
-        values; see :func:`BitMaskMeta.undeclared`.  The same check is made,
-        with a :class:`BitMaskWarning`, when the instance is given an array.
+        These are bits at a reserved position or beyond the last declared
+        bit.  :func:`flagged` and the other methods ignore them.  Called on
+        the class, ``ImageBitMask.undeclared(array)`` checks raw values.
+        Called on an instance, ``mask.undeclared()`` checks the instance's
+        array; the same check is made, with a :class:`BitMaskWarning`, when
+        the instance is given an array.
+
+        Parameters
+        ----------
+        array : int, array-like
+            Class form only: the mask value or values to check.
 
         Returns
         -------
-        :class:`numpy.ndarray`
+        bool, :class:`numpy.bool`, :class:`numpy.ndarray`
             True where an undeclared bit is set.
+
+        Raises
+        ------
+        BitMaskError
+            Raised if the values are not integers, or an instance has no
+            array.
         """
-        return type(self).undeclared(self._require_array())
+        values = cls._values(array)
+        return _any_set(values, ~cls._declared_value(values))
 
     # ------------------------------------------------------------------
     # The instance's data
@@ -3132,18 +3273,11 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
             self._array = None
             return
         if isinstance(value, BitMask):
-            if type(value) is not type(self):
-                raise BitMaskError(
-                    f"A {type(value).__name__} mask cannot be the array of a "
-                    f"{type(self).__name__}."
-                )
+            _require_same_class(type(self), value)
             self._array = value._require_array()
             return
         values = value if isinstance(value, np.ndarray) else np.asarray(value)
-        if values.dtype.kind not in "iu":
-            raise BitMaskError(
-                f"A mask array must have an integer type, not {values.dtype}."
-            )
+        _require_integer_type(values)
         type(self)._check_undeclared(values, stacklevel)
         self._array = values
 
@@ -3198,7 +3332,7 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         if type(self).is_retired(name) and flags.any():
             raise BitMaskError(f"{name} is retired, so it can be cleared but not set.")
         region = array[item]
-        bit = type(self)._bit_value(name, array)
+        bit = _bit_value(type(self), name, array)
         array[item] = np.where(flags, region | bit, region & ~bit)
 
     @property
@@ -3300,11 +3434,7 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
     def __setitem__(self, item, value):
         array = self._require_array()
         if isinstance(value, BitMask):
-            if type(value) is not type(self):
-                raise BitMaskError(
-                    f"A {type(value).__name__} mask cannot be assigned into a "
-                    f"{type(self).__name__}."
-                )
+            _require_same_class(type(self), value)
             array[item] = value._require_array()
             return
         values = np.asarray(value)
@@ -3313,10 +3443,7 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
                 "A boolean value does not say which bit to set.  Set a bit by name, "
                 "for example mask.SATURATED[region] = True."
             )
-        if values.dtype.kind not in "iu":
-            raise BitMaskError(
-                f"Mask values must have an integer type, not {values.dtype}."
-            )
+        _require_integer_type(values)
         type(self)._check_undeclared(values, stacklevel=3)
         array[item] = values
 
@@ -3498,49 +3625,18 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         return hashlib.sha256(encoded).hexdigest()[:16]
 
     @classmethod
-    def to_dict(cls, prefix=None):
-        """
-        Return the bit definitions as a dictionary keyed for a FITS header.
-
-        Bit ``n`` is keyed as ``{prefix}{n:02d}``.  The number is always two
-        digits, whatever the number of bits, so that a bit's keyword never
-        changes as bits are added.
-
-        Parameters
-        ----------
-        prefix : str, optional
-            Keyword prefix, overriding :attr:`prefix`.
-
-        Returns
-        -------
-        dict
-            Mapping of header keyword to bit name.
-
-        Raises
-        ------
-        BitMaskError
-            Raised if ``prefix`` is given and is not a valid prefix.
-
-        Notes
-        -----
-        Retired bits are included.  What is recorded is the bit *layout*, and
-        a mask written before a bit was retired still has that bit set;
-        omitting it would make every such file fail :func:`validate_header`.
-        """
-        _prefix = cls._resolve_prefix(prefix)
-        return {f"{_prefix}{cls.bit(key):02d}": key for key in cls.all_keys()}
-
-    @classmethod
     def to_header(cls, hdr=None, prefix=None):
         """
         Record the bit definitions in a FITS header.
 
         Writing the definitions alongside the mask is what makes a stored mask
         interpretable later, and is what :func:`validate_header` checks
-        against.  One card is written per bit (see :func:`to_dict`), plus
-        ``{prefix}H`` holding the :func:`fingerprint`.  The comment of a
-        retired bit's card starts with ``[RETIRED]``.  A reserved position has
-        no card.
+        against.  One card is written per bit, plus ``{prefix}H`` holding the
+        :func:`fingerprint`.  Bit ``n`` is recorded as ``{prefix}{n:02d}``,
+        with its name as the value and its description as the comment.  The
+        number is always two digits, whatever the number of bits, so that a
+        bit's keyword never changes as bits are added.  A reserved position
+        has no card.
 
         Parameters
         ----------
@@ -3558,10 +3654,18 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         ------
         BitMaskError
             Raised if ``prefix`` is given and is not a valid prefix.
+
+        Notes
+        -----
+        Retired bits are recorded, and the comment of a retired bit's card
+        starts with ``[RETIRED]``.  What is recorded is the bit *layout*, and
+        a mask written before a bit was retired still has that bit set;
+        omitting it would make every such file fail :func:`validate_header`.
         """
         _prefix = cls._resolve_prefix(prefix)
         _hdr = fits.Header() if hdr is None else hdr
-        for keyword, key in cls.to_dict(prefix=_prefix).items():
+        for key in cls.all_keys():
+            keyword = f"{_prefix}{cls.bit(key):02d}"
             # NOTE: The marker is for people reading the header; the
             # definition is in the class, which validate_header compares.
             description = cls.bits[key].description

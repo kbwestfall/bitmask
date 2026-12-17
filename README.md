@@ -75,8 +75,11 @@ identifier of at most 68 characters that doesn't begin with an underscore,
 and can't be the name of a `BitMask` attribute or method (`flagged`, `shape`,
 `array`, …). `prefix` is used for the FITS header keywords (see below). It
 must be 1 to 6 characters, each an upper-case letter, digit, hyphen or
-underscore, so that the keywords fit the FITS limit of 8 characters. An
-invalid name or prefix raises `BitMaskCodingError` when the class is defined.
+underscore, so that the keywords fit the FITS limit of 8 characters. It also
+can't be the stem of standard keywords that end in a number, such as `NAXIS`
+or `CTYPE`, which a header may already hold and which would be read as bits.
+An invalid name or prefix raises `BitMaskCodingError` when the class is
+defined.
 
 The definition is fixed once the class exists: `bits` is read-only, and
 `bits`, `prefix` and the bit attributes can't be reassigned. Declare a
@@ -134,7 +137,7 @@ array([False,  True])
 | `flagged(array, flag=None, invert=False)` | True where the selection is met (for a list of bits, where any of them is set), or where it isn't with `invert=True`. With no `flag`, tests every declared bit. |
 | `flagged_bits(value)` | The names of the bits set in a single value. |
 | `unpack(array, flag=None)` | One boolean array per bit. |
-| `consolidate(array, flag, consolidated_flag)` | Set one bit wherever any of `flag` is set. |
+| `consolidate(array, flag, consolidated_flag)` | Set one bit wherever the selection `flag` is met. |
 | `undeclared(array)` | True where a bit is set that the class doesn't declare. |
 
 Naming a bit that isn't declared raises `BitMaskError`, and so does using a
@@ -187,6 +190,16 @@ term is one term, a sub-expression, so selections nest:
 `all_of` and `odd_of` need at least two different terms. `odd_of` is named
 for what it does with three or more: like the bitwise `^`, it selects elements
 where an odd number of the terms is true, not exactly one.
+
+The `BitSelector` constructor builds the same selectors, with one of `any_of`,
+`all_of` or `odd_of`, and optionally `none_of`:
+
+```python
+>>> from bitmask import BitSelector
+>>> BitSelector(B, all_of=["SATURATED", "COSMICRAY"], none_of="NODATA")
+<PixelBitMask: (SATURATED & COSMICRAY) &! NODATA>
+
+```
 
 **`without` is not `none_of`.** `without` removes bits from those tested, so an
 element with that bit and another is still selected for the other; it works
@@ -297,9 +310,11 @@ PixelBitMask(shape=(2, 3), dtype=uint8; 2 of 6 flagged; SATURATED: 1, COSMICRAY:
   is True and clears it elsewhere. A plane is a live view of the mask; take a
   snapshot with `mask.COSMICRAY.copy()`.
 - **The same methods as the class:** called on an instance, `flagged`,
-  `flagged_bits`, `unpack`, `turn_on`, `turn_off`, `toggle` and `consolidate`
-  work on `mask.array`. The ones that change values do so in place, at the
-  elements `select` picks out (everywhere if omitted), and return `None`.
+  `flagged_bits`, `unpack`, `turn_on`, `turn_off`, `toggle`, `consolidate` and
+  `undeclared` work on `mask.array`, which is not passed. The ones that change
+  values do so in place, at the elements `select` picks out (everywhere if
+  omitted; give it by keyword), and return `None`. `flagged_bits` takes the
+  index of an element. Each method has one docstring describing both forms.
 
 The bit operators `|`, `&`, `^` and `~` work on the bits, and return a mask of
 the same class. `~` inverts only the declared bits, leaving retired and
@@ -503,8 +518,7 @@ what it did. A header without a fingerprint is checked by name only, and
 headers written with unpadded bit numbers (`PIXBIT0`) are still understood.
 
 `parse_header(hdr)` returns the recorded definitions as a dictionary of bit
-number to name, and `to_dict()` gives the keyword-to-name mapping that
-`to_header` writes.
+number to name.
 
 FITS stores every integer type. Unsigned types wider than 8 bits are written
 with the standard `BZERO` offset, which `astropy` reads back unchanged, but

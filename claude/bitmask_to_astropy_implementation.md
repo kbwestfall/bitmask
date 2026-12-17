@@ -449,6 +449,8 @@ boolean array directly, and brought every row to 1.0–1.1× (D19).
   defined on `BitMask` with astropy's `sharedmethod`, which, when called on the class,
   calls the metaclass method of the same name. So the class forms are defined on
   `BitMaskMeta`. Each docstring documents its own form fully and points to the other.
+  *Superseded by R9 (before Phase 5):* each method is now defined once on `BitMask`, with one
+  docstring for both forms.
 - **D19. `flagged` uses numpy's `out=` and `casting="unsafe"`** (item 1 against item 6).
   Neither is in the Array API standard. It is the only way found to reach the timing target,
   and it is astropy's own method. The plain expression is kept for Python and numpy scalars.
@@ -984,7 +986,8 @@ quoting requirement), the migration guide, `bitmask_vs_nddata.md` and its `selec
 
 ### D52: selection strings, as implemented
 
-Implemented 2026-12-17, as the rules document describes. Decided during the work:
+Implemented 2026-12-17, as the rules document describes; committed as `f53fe6d`, and CI passes
+on GitHub. Decided during the work:
 - **`select` and `BitSelector.to_dict` are removed** (the user's choice, from four options:
   drop both, drop only `to_dict`, keep both for the flat form, or extend both to nesting).
   `parse` and `str(selector)` are the configuration interface. `BitMask.to_dict`, the header
@@ -1037,6 +1040,155 @@ of `select`, `to_dict`, the old `parse` syntax and empty selectors were replaced
   three more tasks (twelve), all agreeing with astropy.
 - `timing.py`: 1.0× of astropy on every row but one (1.1×, "Any flag set", within the noise
   between runs).
+
+### Code review before Phase 5
+
+Recorded 2026-12-17, after `f53fe6d`: a review of lines 1–3,830 of `src/bitmask/bitmask.py`
+(the copied astropy interface after them was not reviewed). Coverage was measured with a
+throwaway `pytest-cov` (`uv run --with pytest-cov`; no dependency added): 97% of lines and
+branches, 1,204 statements. Each bug below was confirmed by running it. Nothing has been
+changed yet; the user decides which items to take on.
+
+**Bugs.**
+- **R1. Header prefixes can collide with FITS indexed keywords.** `prefix = "NAXIS"` passes
+  `_prefix_problem`, and `parse_header` then reads `NAXIS1 = 100` and `NAXIS2 = 200` as bit
+  definitions, so `validate_header` reports a mismatch. `CRPIX`, `CDELT`, `CTYPE`, `TTYPE`,
+  `TFORM` and other indexed families are the same. Options: refuse those prefixes, or read only
+  two-digit suffixes 00–63 with string values.
+  *Done:* `_prefix_problem` refuses a prefix that is the stem of such a family: those of the
+  FITS standard (array axes, table columns, random groups), of the WCS papers (image headers,
+  binary tables and pixel lists, including the `PCi_j` forms) and of SIP (`A_p_q`). It applies
+  at declaration (`BitMaskCodingError`) and to a prefix passed to a header method
+  (`BitMaskError`). Reading only string values was not enough on its own, since `CTYPE1` and
+  `CUNIT1` hold strings. Tests: eleven refused stems, six near misses accepted beside such
+  keywords, and a header holding `NAXIS1`/`NAXIS2` that validates.
+- **R2. "Valid bits are: ..." omits retired bits,** which can be named; the list comes from
+  `keys()`. In `bit`, `is_retired` and `BitMask._terms`.
+  *Done:* the list comes from a new `_bit_list()`, every declared bit in bit order, retired ones
+  marked: `Valid bits are: NODATA, CR, OLDFLAG (retired), LOWSNR.` The two wordings ("X is not
+  a bit of ..." and "Unrecognized bits for ...") are kept. Tested by the full message, for
+  `bit`, `is_retired` and a selection.
+
+**Consolidation.**
+- **R3. The two forms of each shared method.** Eight methods are written on `BitMaskMeta` (318
+  lines) and again on `BitMask` (199 lines). The copies have drifted: the instance `flagged`
+  docstring predates D52 ("where any of the selected bits is set"), and the instance `unpack`
+  doesn't say a selector must be a plain set. See R9.
+  *Docstrings done:* the instance `flagged` and both `consolidate` docstrings now speak of where
+  the selection is met, and the instance `unpack` says a selector must be a plain set. The
+  duplication itself waits for R9.
+- **R4. The integer-type check** (`dtype.kind not in "iu"`) is written six times (`_values`,
+  `_set_array`, `__setitem__`, `_bit_value`, `__array__`, `_bit_operation`), with differently
+  worded messages.
+  *Done:* `_require_integer_type(values)` replaces the four that refuse a non-integer type
+  (`_values`, `_set_array`, `__setitem__`, `_bit_value`), with one message. The checks in
+  `__array__` (a conversion target) and `_bit_operation` (a result type) test something else
+  and are kept.
+- **R5. The other-class check** is written nine times, raising `TypeError` for selectors and
+  `BitMaskError` for masks. The user agreed (2026-12-17) that selectors raise `BitMaskError`
+  too.
+  *Done:* `_require_same_class(bitmask, item)` replaces eight of them (selector `|`,
+  `_flatten_terms`, `_selector`, `_values`, `_set_array`, `__setitem__`, `_mask_operands`) and
+  raises `BitMaskError` with one message, "... cannot be used with X: they are different bit
+  definitions." The check on `out=` in `_bit_operation` also refuses non-masks and keeps its
+  own message. Tested by one parametrized test over ten paths.
+- **R6. Bit lookup** ("is this a declared bit") is in `bit`, `is_retired` and `BitMask._terms`;
+  one helper returning the `Bit` would also fix R2.
+  *Done with R2:* `bit` and `is_retired` share `_declared_bit(flag)`, which returns the `Bit`.
+  `BitMask._terms` checks many names at once and keeps its own check, with the shared list.
+- **R7. The single-integer check** is in `flagged_bits` and `from_value`.
+  *Done:* both call `_require_single_integer(value)`.
+- **R8. `undeclared`** repeats `_any_set`'s single-pass `out=` test inline.
+  *Done:* it calls `_any_set`.
+- (Not proposed: `BitPlane` and `BitMask` share `shape`, `ndim`, `size`, `dtype`, `len`,
+  `any`, `all` and `sum`, but with different meanings, so they stay separate.)
+
+**Structure.**
+- **R9. Shared methods split across the metaclass and the class** (D18). The class forms are on
+  `BitMaskMeta`, the instance forms on `BitMask`, and their helpers are classmethods of
+  `BitMask`, so each method is documented twice and the class form is found under
+  `BitMaskMeta`. Proposal: generate the instance forms (three patterns: pass-through, `_change`,
+  index) so each method has one docstring describing both forms.
+  *Decided (2026-12-17):* each method has one docstring describing both forms.
+  *Done:* a module-level descriptor, `_SharedMethod`, replaces
+  `astropy.utils.decorators.sharedmethod`, which this module no longer uses. Each method
+  is written once on `BitMask`, as its class form, and decorated by `_reads_array` (`flagged`,
+  `unpack`, `undeclared`), `_changes_array` (`turn_on`, `turn_off`, `toggle`, `consolidate`) or
+  `_reads_element` (`flagged_bits`), which build the instance form. On the class, the method
+  is the class form bound to the class; on an instance, the generated form, which carries the
+  same docstring and its own signature, so `inspect.signature` and `help()` show the right
+  arguments for each. `BitMaskMeta` now only fixes the definition, and `BitMask._change` is
+  gone. This reverses the placement chosen in D18 (Design A), though not its behavior.
+  `select` became keyword-only: a positional one now raises a `TypeError` that says so
+  (every caller already gave it by keyword). Tested by the signatures and docstrings of both
+  forms of all eight methods.
+- **R10. `BitMask._terms` (a classmethod that flattens arguments) and `BitSelector._terms` (a
+  selector's terms)** share a name; rename the first, for example `_flatten_terms`.
+  *Done:* renamed `_flatten_terms`.
+- **R11. `_writable_selector` also serves `unpack`,** which writes nothing; rename, for example
+  `_set_of_names`.
+  *Done:* renamed `_set_of_names`.
+- **R12. `BitMask` and `BitSelector` use each other's private attributes** (`_terms`,
+  `_is_set`, `_matches`; `_combined_value`, `_bit_value`). The user decided (2026-12-17) to
+  separate them cleanly even though they share a module: each class reaches the other only
+  through a small, deliberate set of methods, not its internal attributes.
+  *Interface, agreed 2026-12-17:*
+  - Neither class reads the other's attributes (`_terms`, `_kind`, `_none_of`, `_bitmask`).
+  - What both need moves to module-level functions that take the mask class and use only its
+    public interface (`bits`, `bit()`, its name): `_bit_value`, `_combined_value` (typed bit
+    values), `_flatten_terms`, `_names` (argument handling) and `_bit_list` (the "Valid bits"
+    list). `BitMask` calls them too.
+  - `BitMask` builds selectors with the public constructor, which gains keyword-only `all_of`
+    and `odd_of` beside `any_of` (the user's choice, over keeping `BitSelector._create` as a
+    private seam). Only one of the three may be given.
+  - `BitMask` uses two private selector methods: `_matches(values)`, to evaluate, and a new
+    `_bit_names()`, which returns the names of a plain set or None, in place of `_is_set()`
+    plus reading `_terms`.
+  - `_set_of_names` returns names, not a selector; `_require_same_class` reads the public
+    `selector.bitmask`.
+  - A comment in each class states its side of the interface.
+
+  *Done:* as agreed. `_is_set()` is gone, since `_bit_names()` covers its one other use
+  (`__int__`). `BitSelector._create` remains for the selector's own use (its operators,
+  `without`, `none_of`, unpickling). `none_of` became keyword-only with the new keywords, so
+  `BitSelector(B, x, y)` now raises `TypeError`. No other behavior or message changes. Tested
+  by a new test comparing the constructor with the class methods; `README.md` shows the
+  constructor.
+- **R13. `BitMask.to_dict`** is now the only `to_dict`, and its name doesn't say it maps header
+  keywords to bit names. To be weighed with item 4 of "To settle" (new names in
+  `astropy.nddata`): for example `header_keywords()`, or private.
+  *Decided (2026-12-17):* removed, so it no longer needs a name. It was two lines, one of them
+  (resolving the prefix) repeated in `to_header`, its only caller. `to_header` now builds each
+  keyword itself, and its docstring takes over the two-digit numbering and the note on retired
+  bits. The test of stable keywords reads them from `to_header`.
+- **R14. Module size:** about 3,800 lines of our code plus about 700 copied. A single module
+  is the plan (§2) and is kept; R3–R9 would remove roughly 200–300 lines.
+
+**Test coverage.** Lines not run by any test:
+- **R15.** `flagged` with no `flag` on a class that declares no bits (1789–1791, added in
+  D52); `consolidate` on a scalar (1960); `mask.array = None` (3132–3133); a class method given
+  an instance of another class (2725–2730); `_bit_value` with a non-integer numpy scalar
+  (2774); `BitPlane`'s `ndim`, `size`, iteration, `bool()`, `all()`, `nonzero()`, `copy=False`
+  and `out=` naming a plane (1308–1386); `==` with `out=` naming a mask (3276); `Bit.__eq__`
+  with a non-`Bit` (323).
+  *Done:* a test for each, plus three more lines not run by then: `BitSelector` given a
+  non-class, deleting a plain class attribute, and a mask's `ndim` and `size`. Every line and
+  branch of our code is now run (99% of the module; the one line left, 4151, is astropy's
+  copied `BitFlagNameMap.__iadd__`, kept as astropy wrote it).
+- **R16.** Gaps a line count misses: nested selectors (`all_of`, `odd_of`, nested `none_of`) on
+  signed `int64` values with bit 63 (they work, but are untested); a selector left unchecked
+  because more than 16 bits remain; and the full text of the most common error messages, since
+  short `match` strings let R2 pass.
+  *Done:* seven nested selections over every combination of bits 0, 1, 62 and 63, as `int64`
+  and as `uint64`; a selection that selects nothing refused over 16 bits and accepted
+  unchecked over 18; and twelve common errors matched in full. Writing these found one
+  message to fix: the other-class error read "A OtherBitMask mask", now "A mask of
+  OtherBitMask".
+
+**Proposed order.** (1) R1 and R2, with tests; (2) R4–R8, R10, R11 and the drifted docstrings
+of R3; (3) R12: separate `BitMask` and `BitSelector`, with the interface between them proposed
+to the user before it is implemented; (4) R15 and R16; (5) decide on R9 before Phase 5; (6) add
+R13 to item 4 of "To settle". All six are done; step 6 became R13's removal of `to_dict`.
 
 ## Deviations from the plan
 
