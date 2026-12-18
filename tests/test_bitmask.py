@@ -2729,7 +2729,7 @@ def _define_flag_name_map():
         ),
         (
             lambda: interpret_bit_flags("4,8"),
-            "interpret_bit_flags function is deprecated",
+            r"interpret_bit_flags function is deprecated(.|\n)*Use BitMask\.parse",
         ),
         (
             lambda: extend_bit_flag_map("StDQ", CR=1),

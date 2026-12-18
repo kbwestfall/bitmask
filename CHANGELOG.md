@@ -104,6 +104,8 @@ All notable changes to `bitmask` are recorded here. Versions are git tags; see
 - A selection that selects nothing, such as `without` removing every bit or
   `from_value(0)`, now raises `BitMaskError`.
 - Removed `BitMask.to_dict()`; `to_header()` writes the keywords itself.
+- Fixed: the deprecation warning of `interpret_bit_flags` no longer suggests the
+  removed `BitMask.select`.
 - Removed `select()` and `BitSelector.to_dict()`; use `parse()` and
   `str(selector)`.
 - Fixed: a header `prefix` can no longer be the stem of standard FITS keywords

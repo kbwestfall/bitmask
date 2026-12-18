@@ -215,6 +215,10 @@ lint.unfixable = [
 "claude/bitmask_vs_nddata/*" = [
     "INP001",  # implicit-namespace-package
 ]
+# So are the downstream probes, which need ccdproc and specutils.
+"claude/bitmask_to_astropy_downstream/*" = [
+    "INP001",  # implicit-namespace-package
+]
 
 [lint.flake8-import-conventions.aliases]
 # xml is hardly ever used thus the alias should not be mandated

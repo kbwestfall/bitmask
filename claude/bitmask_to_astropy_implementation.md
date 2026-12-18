@@ -960,6 +960,11 @@ lists the items it changed). These follow from that, or from the plan itself:
 5. **How undeclared bits count** is an open question for the community (D35), not a Phase 5
    decision, but Phase 5's `CCDData` changes (`mask_bitmask=` on reading, the boolean
    conversion) should not settle it by accident.
+6. **Downstream packages.** A review of `ccdproc` and `specutils` (2026-12-17) is in
+   [`bitmask_to_astropy_downstream.md`](bitmask_to_astropy_downstream.md). Its last section
+   adds six points to this list: packages with their own mask setters, more forms of untyped
+   conversion for the audit, the array API, an explicit `handle_mask`, what downstream code
+   sees as "masked", and deprecations under warnings-as-errors.
 
 **First: selection strings (D52), now done.** Before Phase 5, and in this repository, so that the
 migration to the astropy branch stays minimal: replace `parse` with the string syntax in

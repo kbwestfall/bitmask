@@ -4202,7 +4202,7 @@ def extend_bit_flag_map(cls_name, base_cls=BitFlagNameMap, **kwargs):
     return new_cls
 
 
-@deprecated(_DEPRECATED_SINCE, alternative="BitMask.select or BitMask.parse")
+@deprecated(_DEPRECATED_SINCE, alternative="BitMask.parse")
 def interpret_bit_flags(bit_flags, flip_bits=None, flag_name_map=None):
     """
     Converts input bit flags to a single integer value (bit mask) or `None`.
