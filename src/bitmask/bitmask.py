@@ -9,9 +9,9 @@ means.  The class interprets raw integer arrays, and an instance holds one:
     class ImageBitMask(BitMask):
         prefix = "MASK"
         bits = [
-            Bit("NODATA", 0, "Pixel has no data"),
-            Bit("SATURATED", 1, "Pixel is saturated"),
-            Bit("COSMICRAY", 4, "Pixel is affected by a cosmic ray"),
+            BitDef("NODATA", 0, "Pixel has no data"),
+            BitDef("SATURATED", 1, "Pixel is saturated"),
+            BitDef("COSMICRAY", 4, "Pixel is affected by a cosmic ray"),
         ]
 
     ImageBitMask.flagged(raw, flag="SATURATED")  # the class, on a raw array
@@ -30,7 +30,7 @@ means.  The class interprets raw integer arrays, and an instance holds one:
     ``licenses/README.md``.
 
     Two things differ from PypeIt.  **Bits are declared in the class body**,
-    as a list of :class:`Bit` objects, rather than passed to the constructor
+    as a list of :class:`BitDef` objects, rather than passed to the constructor
     as parallel lists of keys and descriptions that must be kept in register.
     And one class both interprets raw arrays and, as an instance, holds one,
     with no file-format machinery; serializing it is the job of whatever
@@ -46,13 +46,13 @@ means.  The class interprets raw integer arrays, and an instance holds one:
 Declaring a mask
 ----------------
 
-``bits`` is declared as a list of :class:`Bit` objects, each giving the bit's
+``bits`` is declared as a list of :class:`BitDef` objects, each giving the bit's
 name, position and description, as in the example above.  Positions are
 always explicit, so each line of the declaration is the datamodel for one bit,
 and the order of the list doesn't matter.  A position no bit declares is
 reserved, as positions 2 and 3 are above.  When the class is created, the list
-becomes the read-only mapping ``ImageBitMask.bits``, of name to :class:`Bit`.
-A subclass extends a mask with ``bits = [*Base.bits.values(), Bit(...)]``.
+becomes the read-only mapping ``ImageBitMask.bits``, of name to :class:`BitDef`.
+A subclass extends a mask with ``bits = [*Base.bits.values(), BitDef(...)]``.
 
 A bit name must be a Python identifier of at most 68 characters that does
 not begin with an underscore, and must not be the name of an attribute of
@@ -95,9 +95,9 @@ changes value.  Retire one with ``retired=True``:
 .. code-block:: python
 
     bits = [
-        Bit("NODATA", 0, "Pixel has no data"),
-        Bit("SATURATED", 1, "Pixel is saturated", retired=True),
-        Bit("LOWSNR", 2, "Pixel has low signal-to-noise"),
+        BitDef("NODATA", 0, "Pixel has no data"),
+        BitDef("SATURATED", 1, "Pixel is saturated", retired=True),
+        BitDef("LOWSNR", 2, "Pixel has low signal-to-noise"),
     ]
 
 The description is kept deliberately: a mask written before the bit was
@@ -173,7 +173,7 @@ from astropy.utils.decorators import deprecated
 from astropy.utils.exceptions import AstropyDeprecationWarning
 
 __all__ = [
-    "Bit",
+    "BitDef",
     "BitFlagNameMap",
     "BitMask",
     "BitMaskCodingError",
@@ -220,7 +220,7 @@ class BitMaskWarning(UserWarning):
     """
 
 
-class Bit:
+class BitDef:
     """
     The declaration of one bit of a :class:`BitMask`.
 
@@ -320,7 +320,7 @@ class Bit:
         return (self._name, self._position, self._description, self._retired)
 
     def __eq__(self, other):
-        if not isinstance(other, Bit):
+        if not isinstance(other, BitDef):
             return NotImplemented
         return self._key() == other._key()
 
@@ -328,11 +328,13 @@ class Bit:
         return hash(self._key())
 
     def __reduce__(self):
-        return (Bit, self._key())
+        return (BitDef, self._key())
 
     def __repr__(self):
         retired = ", retired=True" if self._retired else ""
-        return f"Bit({self._name!r}, {self._position}, {self._description!r}{retired})"
+        return (
+            f"BitDef({self._name!r}, {self._position}, {self._description!r}{retired})"
+        )
 
 
 def _prefix_problem(prefix):
@@ -2274,9 +2276,9 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
 
     bits: ClassVar[Mapping] = types.MappingProxyType({})
     """
-    Mapping of bit name to :class:`Bit`, in position order.
+    Mapping of bit name to :class:`BitDef`, in position order.
 
-    A subclass declares it as a list of :class:`Bit` objects, which becomes
+    A subclass declares it as a list of :class:`BitDef` objects, which becomes
     this read-only mapping when the class is created.  A subclass that
     doesn't declare it keeps its base's bits.
     """
@@ -2308,7 +2310,7 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         Raises
         ------
         BitMaskCodingError
-            Raised if ``bits`` is not a list of :class:`Bit` objects, if two
+            Raised if ``bits`` is not a list of :class:`BitDef` objects, if two
             bits share a name or a position, if a bit name is invalid, or if
             the header keyword ``prefix`` is invalid.
         """
@@ -2320,11 +2322,11 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         if "bits" in cls.__dict__:
             declared = cls.__dict__["bits"]
             if not isinstance(declared, (list, tuple)) or not all(
-                isinstance(bit, Bit) for bit in declared
+                isinstance(bit, BitDef) for bit in declared
             ):
                 raise BitMaskCodingError(
-                    f"{cls.__name__}.bits must be a list of Bit objects, such as "
-                    "[Bit('NODATA', 0, 'Pixel has no data'), ...]."
+                    f"{cls.__name__}.bits must be a list of BitDef objects, such as "
+                    "[BitDef('NODATA', 0, 'Pixel has no data'), ...]."
                 )
         else:
             # A subclass that only adds methods keeps its base's bits.
@@ -2441,7 +2443,7 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
 
         Returns
         -------
-        :class:`Bit`
+        :class:`BitDef`
             The bit's declaration.
 
         Raises
@@ -3854,7 +3856,9 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
                     "beyond bit 63, the last a BitMask can declare."
                 )
             description = vars(value).get("__doc__")
-            bits.append(Bit(key, position, "" if description is None else description))
+            bits.append(
+                BitDef(key, position, "" if description is None else description)
+            )
         namespace = {"bits": bits, "prefix": prefix}
         if module is not None:
             namespace["__module__"] = module

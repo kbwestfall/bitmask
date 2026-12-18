@@ -935,37 +935,6 @@ Recorded 2026-12-17, to be picked up when Phase 5 starts.
   `pip install -e ".[dev]"` (astropy 9.0.0.dev85, numpy 2.5.5, Python 3.13).
 - The checkout has an untracked `tmp` file of the user's, which stays out of every commit.
 
-**To settle.** Plan §8 was written before D30, so parts of it assume the old design (D30
-lists the items it changed). These follow from that, or from the plan itself:
-1. **The conversion audit is wider.** §8 assumed that numpy would see a mask as boolean by
-   default, so that only explicit integer conversions (`.astype(...)`, `dtype=`) needed
-   auditing. Under D30, `np.asarray(mask)` with no type, and `data[mask]`, raise
-   `BitMaskError`. The audit of `astropy/nddata` must also find conversions without a type
-   and indexing with a mask, and downstream packages (`ccdproc` uses `data[ccd.mask]`) will
-   meet the same errors; the APE must say so.
-2. **Mixed masks in arithmetic with `handle_mask=np.bitwise_or`.** §8's default arithmetic
-   combines two instances of the same class with `bitwise_or` and everything else with
-   `logical_or`. But a user who passes `handle_mask=np.bitwise_or` themselves, with a mask
-   instance on one side and a boolean or integer mask on the other, gets `BitMaskError` from
-   the operator rules of D30 (checked with astropy 8.0.3; an operand with no mask works).
-   Decide whether `NDArithmeticMixin` refuses, falls back to booleans with a warning, or
-   wraps integers.
-3. **The test file names clash.** §9 adds this repository's `tests/test_bitmask.py` "beside
-   astropy's own `test_bitmask.py`", which is the same name. Proposed:
-   `astropy/nddata/tests/test_bitmask_class.py`, or similar.
-4. **New names in `astropy.nddata`.** `astropy/nddata/__init__.py` does
-   `from .bitmask import *`, so `Bit`, `BitMask`, `BitMaskCodingError`, `BitMaskError`,
-   `BitMaskMeta`, `BitMaskWarning`, `BitPlane` and `BitSelector` join the namespace. `Bit` is
-   a generic name there; decide whether to keep it, and the APE should justify the names.
-5. **How undeclared bits count** is an open question for the community (D35), not a Phase 5
-   decision, but Phase 5's `CCDData` changes (`mask_bitmask=` on reading, the boolean
-   conversion) should not settle it by accident.
-6. **Downstream packages.** A review of `ccdproc` and `specutils` (2026-12-17) is in
-   [`bitmask_to_astropy_downstream.md`](bitmask_to_astropy_downstream.md). Its last section
-   adds six points to this list: packages with their own mask setters, more forms of untyped
-   conversion for the audit, the array API, an explicit `handle_mask`, what downstream code
-   sees as "masked", and deprecations under warnings-as-errors.
-
 **First: selection strings (D52), now done.** Before Phase 5, and in this repository, so that the
 migration to the astropy branch stays minimal: replace `parse` with the string syntax in
 [`bitmask_selection_rules.md`](bitmask_selection_rules.md) (revision 2, which records the
@@ -988,6 +957,128 @@ selectors, kept for today's form only, or removed in favor of `parse` and `str()
 "selects nothing" is proven when a string uses `*`. The README (with quoted strings, and the
 quoting requirement), the migration guide, `bitmask_vs_nddata.md` and its `selection.py`, and
 `CHANGELOG.md` are updated with the code.
+
+### Items to settle for Phase 5
+
+This is the one list of what Phase 5 needs decided. It merges the items recorded here on
+2026-12-17 (plan §8 was written before D30, so parts of it assume the old design; D30 lists the
+items it changed) with the points raised by the review of `ccdproc` and `specutils` in
+[`bitmask_to_astropy_downstream.md`](bitmask_to_astropy_downstream.md), whose evidence is
+not repeated here. Each item gives its sources, what is known, and what needs deciding.
+
+**Masks in `astropy.nddata`**
+
+- **S1. The scope of the conversion audit** (earlier item 1; downstream point 2). §8 assumed
+  that numpy would see a mask as boolean by default, so that only explicit integer conversions
+  (`.astype(...)`, `dtype=`) needed auditing. Under D30 every untyped use raises
+  `BitMaskError`. The forms seen so far:
+  - `np.asarray(mask)` or `np.array(mask)` with no type, including in a mask setter;
+  - indexing with a mask, `data[mask]`, and with its inverse, `data[~mask]` (`~` returns a
+    mask);
+  - comparison with a number, `mask != 0`;
+  - `np.array` of a list of masks;
+  - a mask as a Table column;
+  - array methods a mask lacks, such as `mask.reshape` and `mask.astype`.
+
+  To decide: that the audit of `astropy/nddata` looks for all of these, and that the APE lists
+  them as what downstream code meets.
+  *Decided (2026-12-18), D57:* yes. The audit looks for all of these, in `astropy/nddata` and
+  also in `ccdproc` and `specutils`, whose uses become examples for a migration guide for
+  packages that depend on `NDData`. For now the goal is to list the results in the APE; some
+  may later be dealt with by changes to `bitmask` or to the astropy branch.
+- **S2. Mask arithmetic, `handle_mask`** (earlier item 2; downstream point 4). §8's default
+  combines two instances of the same class with `bitwise_or`, and everything else with
+  `logical_or`. Two cases fall outside it:
+  - **`handle_mask=np.bitwise_or` given explicitly, with a mask instance on one side and a
+    boolean or integer mask on the other**, raises `BitMaskError` under the operator rules of
+    D30 (an operand with no mask works). To decide: whether `NDArithmeticMixin` refuses, falls
+    back to booleans with a warning, or wraps the integers.
+  - **`handle_mask=np.logical_or` given explicitly**, as `ccdproc` always does, returns a
+    boolean whatever the default does. To decide: whether two masks of the same class combine
+    bitwise under an explicit `logical_or` as well, or only under the default.
+
+  *Decided (2026-12-18), D54:* an explicit `handle_mask` is done as requested, with guards
+  only where the request cannot be performed. So an explicit `np.bitwise_or` with a mask
+  instance and a boolean or integer mask is refused, and an explicit `np.logical_or` combines
+  two masks of the same class logically, giving a boolean. The rationale: the code does what
+  its author asked, even where the developers expect the request is wrong. It follows that two
+  masks of different classes under an explicit `logical_or` give a boolean without the
+  `BitMaskWarning` §8 planned for the default, since the result is what was asked.
+
+  The default is `handle_mask=np.logical_or` itself (`ndarithmetic.py`, line 175), so it
+  cannot be told apart from an explicit `logical_or`. *Decided (2026-12-18):* the default
+  becomes a sentinel meaning "masks of the same class combine with `bitwise_or`, everything
+  else with `logical_or`", which is today's behavior for every existing kind of mask. The
+  signatures and docstrings of `add`, `subtract`, `multiply` and `divide` change with it. The
+  sentinel's name is chosen in Phase 5. (Rejected: keeping `np.logical_or` as the default and
+  dropping §8's bitwise default, under which default arithmetic would turn two `BitMask` masks
+  into a boolean.)
+- **S3. The array API** (downstream point 3). `ccdproc`'s mask setter,
+  `xp.asarray(value, dtype=xp.bool, device=...)`, is meant as a draft for astropy itself. A
+  `BitMask` is numpy-only (D19), and `array_api_compat` does not treat it as an array. To
+  decide: the position the APE takes, for example that a `BitMask` mask stays in numpy, on
+  the host, whatever the namespace of the data; and whether Phase 5 does anything about it.
+  *Decided (2026-12-18):* the short-term goal is to integrate `bitmask` into `NDData` as
+  `NDData` is now, and that is the APE's main position. The APE notes the limits of the
+  `bitmask` design with respect to the array API, and the options for further development,
+  without taking a position on, or recommending, an array-API integration. Phase 5 does
+  nothing about it.
+- **S4. What counts as "masked" when a mask becomes boolean** (earlier item 5; downstream point
+  5). How undeclared bits count is an open question for the community (D35), not a Phase 5
+  decision. What is known: a boolean conversion (`dtype=bool`) means "any bit set",
+  undeclared bits included, not `flagged()`, and it is what `ccdproc`, and any code that
+  converts that way, sees. To decide: that Phase 5's `CCDData` changes (`mask_bitmask=` on
+  reading, the boolean conversion) do not settle the question by accident, and that the APE
+  states this behavior as a fact beside the open question.
+  *Decided (2026-12-18):* yes. The behavior must be clear, particularly where it differs from
+  the current behavior, and these design decisions are highlighted in the APE; how is worked
+  out in Phase 6.
+
+**Deprecations**
+
+- **S5. Deprecations under warnings-as-errors** (downstream point 6). The deprecations of
+  `flags` (on `NDData(flags=...)`, `.flags`, `FlagCollection` and `hdu_flags`) and of
+  `bitfield_to_boolean_mask` make `ccdproc`'s tests fail as soon as they are released, since
+  they turn warnings into errors: every `combine` reads `ccd.flags`, one test sets `flags=`,
+  and `ccdproc` exports a wrapper of `bitfield_to_boolean_mask`. To decide: whether Phase 5
+  deprecates all of these as planned, and that the APE lists the affected uses so that they
+  can be changed during the deprecation period.
+  *Decided (2026-12-18):* Phase 5 deprecates all of these, as planned. The APE says so, and
+  sets out the implications for `ccdproc`. Discussion of the APE may lead to a different path,
+  but deprecation is the initial approach.
+
+**Downstream packages**
+
+- **S6. Packages with their own mask setters** (earlier item 6; downstream point 1). Phase 5
+  changes the setter of `NDDataArray`, which neither package uses: `ccdproc`'s `_set_mask`
+  converts every mask to booleans, and `Spectrum`'s setter raises on a `BitMask`. `ndcube`
+  keeps a `BitMask` (except in `rebin`). To decide: that the APE names the three packages and
+  what each would change; whether Phase 5 includes anything for them (issues or draft
+  changes); and whether to report upstream the bug the review found in `specutils` today,
+  where an integer mask breaks the `flux[~mask]` selections.
+  *Decided (2026-12-18), D56:* the APE names the three packages and discusses how the proposed
+  changes affect them. Phase 5 includes no issues or draft changes for `ccdproc`, `ndcube` or
+  `specutils`, beyond the text of the APE. The `specutils` bug is reported upstream, at the
+  time the APE is submitted: a step added to Phase 6.
+
+**The astropy branch**
+
+- **S7. The test file names clash** (earlier item 3). §9 adds this repository's
+  `tests/test_bitmask.py` "beside astropy's own `test_bitmask.py`", which is the same name.
+  Proposed: `astropy/nddata/tests/test_bitmask_class.py`, or similar.
+  *Decided (2026-12-18), D55:* as with `bitmask.py`, the two files are combined into one
+  `astropy/nddata/tests/test_bitmask.py`. As far as possible, the tests that go when the
+  deprecated code is removed form one coherent block in the file.
+- **S8. New names in `astropy.nddata`** (earlier item 4). `astropy/nddata/__init__.py` does
+  `from .bitmask import *`, so `Bit`, `BitMask`, `BitMaskCodingError`, `BitMaskError`,
+  `BitMaskMeta`, `BitMaskWarning`, `BitPlane` and `BitSelector` join the namespace. `Bit` is
+  a generic name there. To decide: whether to keep it; the APE should justify the names.
+  *Decided (2026-12-18), D53:* `Bit` is renamed `BitDef`, the class used to define a bit.
+  Alternatives considered: `BitDefinition` (clear, but long when repeated in a class body),
+  `MaskBit`, `BitSpec` ("spec" reads as spectrum), `FlagDef`, `BitFlag` (taken by astropy's
+  deprecated class) and `Flag`, as well as nesting it as `BitMask.Bit` or leaving it out of
+  `astropy.nddata`'s exports. *Done:* in the code, tests, README, `bitmask_vs_nddata.md` and
+  its scripts, and the downstream probes; earlier entries of this log keep the old name.
 
 ### D52: selection strings, as implemented
 
@@ -1161,7 +1252,7 @@ changed yet; the user decides which items to take on.
   constructor.
 - **R13. `BitMask.to_dict`** is now the only `to_dict`, and its name doesn't say it maps header
   keywords to bit names. To be weighed with item 4 of "To settle" (new names in
-  `astropy.nddata`): for example `header_keywords()`, or private.
+  `astropy.nddata`, now S8): for example `header_keywords()`, or private.
   *Decided (2026-12-17):* removed, so it no longer needs a name. It was two lines, one of them
   (resolving the prefix) repeated in `to_header`, its only caller. `to_header` now builds each
   keyword itself, and its docstring takes over the two-digit numbering and the note on retired
@@ -1193,7 +1284,7 @@ changed yet; the user decides which items to take on.
 **Proposed order.** (1) R1 and R2, with tests; (2) R4–R8, R10, R11 and the drifted docstrings
 of R3; (3) R12: separate `BitMask` and `BitSelector`, with the interface between them proposed
 to the user before it is implemented; (4) R15 and R16; (5) decide on R9 before Phase 5; (6) add
-R13 to item 4 of "To settle". All six are done; step 6 became R13's removal of `to_dict`.
+R13 to item 4 of "To settle" (now S8). All six are done; step 6 became R13's removal of `to_dict`.
 
 ## Deviations from the plan
 
@@ -1251,3 +1342,8 @@ R13 to item 4 of "To settle". All six are done; step 6 became R13's removal of `
 | D50 | 4 | 1 | Message strings rewrapped to 88 columns | Done |
 | D51 | 4 | — | A `flag` of the wrong type raises `BitMaskError` | Done |
 | D52 | Before 5 | — | Selection strings replace `parse`; `all_of`, `odd_of` and nested selectors; `select` and `BitSelector.to_dict` removed | Done |
+| D53 | Before 5 | S8 | `Bit` renamed `BitDef` | Done |
+| D54 | 5 | S2 | An explicit `handle_mask` is done as requested: `bitwise_or` with mixed masks refused, `logical_or` logical for masks of the same class; the default becomes a sentinel that keeps §8's bitwise default | Phase 5 |
+| D55 | 5 | S7 | One combined `test_bitmask.py`, the deprecated code's tests in one block | Phase 5 |
+| D56 | 5, 6 | S6 | No downstream issues or drafts in Phase 5; the `specutils` bug reported when the APE is submitted (a Phase 6 step) | Phase 6 |
+| D57 | 5, 6 | S1 | The audit also covers `ccdproc` and `specutils`, for a downstream migration guide; results listed in the APE | Phase 5 |

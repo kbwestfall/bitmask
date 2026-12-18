@@ -6,7 +6,7 @@ approach can be weighed. It sets out pros and cons and does not make a recommend
 
 It was first written for the design extracted from `dc3`, and was rewritten in Phase 4 of
 [`bitmask_to_astropy_plan.md`](bitmask_to_astropy_plan.md) for the design that came out of
-Phases 1 to 3: bits declared as `Bit` objects with explicit positions, selectors, mask
+Phases 1 to 3: bits declared as `BitDef` objects with explicit positions, selectors, mask
 instances with bit operators, retired and undeclared bits. The first version is in the git
 history.
 
@@ -46,18 +46,18 @@ flags for a CCD image. In astropy, the equivalent is a `BitFlagNameMap` subclass
 
 ```python
 >>> import numpy as np
->>> from bitmask import Bit, BitMask
+>>> from bitmask import BitDef, BitMask
 >>> from astropy.nddata.bitmask import BitFlagNameMap, bitfield_to_boolean_mask
 >>> class ImageBitMask(BitMask):
 ...     prefix = 'MASK'
 ...     bits = [
-...         Bit('NODATA', 0, 'Pixel has no data'),
-...         Bit('BPM', 1, 'Pixel marked as bad by instrument team'),
-...         Bit('MINCOUNTS', 2, 'Pixel below instrument minimum value'),
-...         Bit('SATURATED', 3, 'Pixel is saturated'),
-...         Bit('COSMICRAY', 4, 'Pixel is affected by a cosmic ray'),
-...         Bit('NOTFINITE', 5, 'Pixel value is not finite'),
-...         Bit('USER', 6, 'Pixel masked by user'),
+...         BitDef('NODATA', 0, 'Pixel has no data'),
+...         BitDef('BPM', 1, 'Pixel marked as bad by instrument team'),
+...         BitDef('MINCOUNTS', 2, 'Pixel below instrument minimum value'),
+...         BitDef('SATURATED', 3, 'Pixel is saturated'),
+...         BitDef('COSMICRAY', 4, 'Pixel is affected by a cosmic ray'),
+...         BitDef('NOTFINITE', 5, 'Pixel value is not finite'),
+...         BitDef('USER', 6, 'Pixel masked by user'),
 ...     ]
 >>> class ImageDQ(BitFlagNameMap):
 ...     NODATA = 1, 'Pixel has no data'
@@ -125,7 +125,7 @@ masks and flags (§8 and §9) but never use a `BitFlagNameMap`.
 ## 2. Declaring flags
 
 Both now give each flag explicitly, in different units:
-- **`bitmask`:** a `Bit` gives the flag's position, from 0 to 63. A position no bit declares is
+- **`bitmask`:** a `BitDef` gives the flag's position, from 0 to 63. A position no bit declares is
   reserved.
 - **`astropy`:** a flag's value is given as a power of two.
 
@@ -155,7 +155,7 @@ The `int` of a `bitmask` selector is the flag's value:
          Bit: BPM = 1
 ...
 >>> ImageBitMask.bits['SATURATED']
-Bit('SATURATED', 3, 'Pixel is saturated')
+BitDef('SATURATED', 3, 'Pixel is saturated')
 >>> ImageDQ.SATURATED.__doc__
 'Pixel is saturated'
 >>> [k for k in dir(ImageDQ) if not k.startswith('_')]
@@ -192,7 +192,7 @@ Bit('SATURATED', 3, 'Pixel is saturated')
 
 ```python
 >>> class HotImageBitMask(ImageBitMask):
-...     bits = [*ImageBitMask.bits.values(), Bit('HOT', 7, 'Pixel is hot')]
+...     bits = [*ImageBitMask.bits.values(), BitDef('HOT', 7, 'Pixel is hot')]
 >>> HotImageBitMask.bit('HOT')
 7
 >>> HotDQ = ImageDQ + [('HOT', 128)]
@@ -211,7 +211,7 @@ Bit('SATURATED', 3, 'Pixel is saturated')
 ```python
 >>> class RetiredImageBitMask(ImageBitMask):
 ...     bits = [
-...         Bit(b.name, b.position, b.description, retired=b.name == 'MINCOUNTS')
+...         BitDef(b.name, b.position, b.description, retired=b.name == 'MINCOUNTS')
 ...         for b in ImageBitMask.bits.values()
 ...     ]
 >>> RetiredImageBitMask.keys()

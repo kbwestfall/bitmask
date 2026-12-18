@@ -157,32 +157,16 @@ in `_mask`, as if the setter kept it. The last two columns are plain masks, for 
 
 ## What follows for Phase 5 and the APE
 
-These are the points to settle, or to state in the APE. They extend the "To settle" list of
-the implementation log.
+The points this review raises are merged with the implementation log's own in one list,
+"Items to settle for Phase 5" in
+[`bitmask_to_astropy_implementation.md`](bitmask_to_astropy_implementation.md), where they
+are decided:
 
-1. **Packages with their own mask setters.** Phase 5 changes the setter of `NDDataArray`, but
-   neither package uses it: `ccdproc` has `_set_mask`, which converts to booleans, and
-   `Spectrum` has its own setter, which raises. A `BitMask` survives in either only once that
-   package changes its setter. `ndcube` already keeps it. The APE should name the three
-   packages and what each would change.
-2. **More forms of untyped conversion.** "To settle" item 1 names `data[mask]`. These forms
-   also raise under D30 and appear downstream: `~mask` used as an index, `mask != 0`,
-   `np.array(mask)` in a setter, `np.array` of a list of masks, a Table column, and
-   `mask.reshape`. The `astropy/nddata` audit should look for all of them.
-3. **The array API.** `ccdproc`'s wrapper is meant as a draft for astropy itself. If astropy's
-   mask setter moves to `xp.asarray(..., dtype=xp.bool, device=...)`, it must also decide what
-   to do with a `BitMask`, which is numpy-only and not an array to `array_api_compat`. The APE
-   should take a position, for example that a `BitMask` mask stays in numpy, on the host,
-   whatever the namespace of the data.
-4. **`handle_mask` given explicitly.** Code that passes `handle_mask=np.logical_or` (as
-   `ccdproc` always does) gets a boolean, whatever Phase 5's default does. Decide with "To
-   settle" item 2 whether two masks of the same class combine bitwise under an explicit
-   `logical_or` as well, or only under the default.
-5. **What downstream code sees as "masked".** Through `ccdproc`, and any code that converts
-   with `dtype=bool`, a `BitMask` means "any bit set", undeclared bits included, not
-   `flagged()`. This belongs with the open question on undeclared bits (D35), as a fact about
-   current behavior.
-6. **Deprecations and warnings-as-errors.** The deprecations of `flags` and of
-   `bitfield_to_boolean_mask` make `ccdproc`'s test suite fail as soon as they are released,
-   since it turns warnings into errors and uses both. The APE should list the affected uses,
-   so that they can be changed during the deprecation period.
+| Point | Item |
+|---|---|
+| Packages with their own mask setters (`ccdproc`, `specutils`, `ndcube`), and the `specutils` integer-mask bug | S6 |
+| More forms of untyped conversion for the audit (`~mask` as an index, `mask != 0`, `np.array(mask)`, lists of masks, Table columns, `mask.reshape`) | S1 |
+| The array API | S3 |
+| `handle_mask` given explicitly | S2 |
+| What downstream code sees as "masked" | S4 |
+| Deprecations under warnings-as-errors | S5 |

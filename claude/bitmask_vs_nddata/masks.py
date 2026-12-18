@@ -9,7 +9,7 @@ The other scripts in this directory import from this module.  See
 import numpy as np
 
 from astropy.nddata.bitmask import BitFlagNameMap
-from bitmask import Bit, BitMask
+from bitmask import BitDef, BitMask
 
 
 class ImageBitMask(BitMask):
@@ -19,13 +19,13 @@ class ImageBitMask(BitMask):
 
     prefix = "MASK"
     bits = [
-        Bit("NODATA", 0, "Pixel has no data"),
-        Bit("BPM", 1, "Pixel marked as bad by instrument team"),
-        Bit("MINCOUNTS", 2, "Pixel below instrument minimum value"),
-        Bit("SATURATED", 3, "Pixel is saturated"),
-        Bit("COSMICRAY", 4, "Pixel is affected by a cosmic ray"),
-        Bit("NOTFINITE", 5, "Pixel value is not finite"),
-        Bit("USER", 6, "Pixel masked by user"),
+        BitDef("NODATA", 0, "Pixel has no data"),
+        BitDef("BPM", 1, "Pixel marked as bad by instrument team"),
+        BitDef("MINCOUNTS", 2, "Pixel below instrument minimum value"),
+        BitDef("SATURATED", 3, "Pixel is saturated"),
+        BitDef("COSMICRAY", 4, "Pixel is affected by a cosmic ray"),
+        BitDef("NOTFINITE", 5, "Pixel value is not finite"),
+        BitDef("USER", 6, "Pixel masked by user"),
     ]
 
 

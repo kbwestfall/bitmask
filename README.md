@@ -32,18 +32,18 @@ later.
 
 ### Declaring a mask
 
-Subclass `BitMask` and declare the bits as a list of `Bit` objects, each giving
+Subclass `BitMask` and declare the bits as a list of `BitDef` objects, each giving
 the bit's name, position and description:
 
 ```python
 >>> import numpy as np
->>> from bitmask import Bit, BitMask
+>>> from bitmask import BitDef, BitMask
 >>> class PixelBitMask(BitMask):
 ...     prefix = 'PIXBIT'
 ...     bits = [
-...         Bit('NODATA', 0, 'Pixel has no data'),
-...         Bit('SATURATED', 1, 'Pixel is saturated'),
-...         Bit('COSMICRAY', 2, 'Pixel is affected by a cosmic ray'),
+...         BitDef('NODATA', 0, 'Pixel has no data'),
+...         BitDef('SATURATED', 1, 'Pixel is saturated'),
+...         BitDef('COSMICRAY', 2, 'Pixel is affected by a cosmic ray'),
 ...     ]
 ...
 
@@ -59,16 +59,16 @@ table with gaps. Two bits can't share a name or a position.
 > retire bits rather than removing them (see below).
 
 When the class is created, the list becomes `PixelBitMask.bits`, a read-only
-mapping of name to `Bit`, in position order:
+mapping of name to `BitDef`, in position order:
 
 ```python
 >>> PixelBitMask.bits['SATURATED']
-Bit('SATURATED', 1, 'Pixel is saturated')
+BitDef('SATURATED', 1, 'Pixel is saturated')
 
 ```
 
 A subclass extends a mask with `bits = [*PixelBitMask.bits.values(),
-Bit(...)]`; one that declares no `bits` keeps its base's.
+BitDef(...)]`; one that declares no `bits` keeps its base's.
 
 Each bit becomes an attribute of the class, so a bit name must be a Python
 identifier of at most 68 characters that doesn't begin with an underscore,
@@ -411,9 +411,9 @@ A bit that is no longer used must keep its position. Retire it with
 >>> class RetiredBitMask(BitMask):
 ...     prefix = 'PIXBIT'
 ...     bits = [
-...         Bit('NODATA', 0, 'Pixel has no data'),
-...         Bit('SATURATED', 1, 'Pixel is saturated', retired=True),
-...         Bit('COSMICRAY', 2, 'Pixel is affected by a cosmic ray'),
+...         BitDef('NODATA', 0, 'Pixel has no data'),
+...         BitDef('SATURATED', 1, 'Pixel is saturated', retired=True),
+...         BitDef('COSMICRAY', 2, 'Pixel is affected by a cosmic ray'),
 ...     ]
 ...
 >>> RetiredBitMask.keys()
@@ -561,7 +561,7 @@ array([[ True, False, False],
 - `BitMaskError`: an invalid flag, value or header. It is the base class of
   every exception the package raises.
 - `BitMaskCodingError`: a mask class declared incorrectly, such as `bits` that
-  isn't a list of `Bit` objects, a position outside 0 to 63, two bits with the
+  isn't a list of `BitDef` objects, a position outside 0 to 63, two bits with the
   same name or position, an invalid bit name or an invalid `prefix`.
 - `BitMaskWarning`: stored definitions that may not mean what the class says,
   or values with bits the class doesn't declare.
@@ -721,14 +721,14 @@ astropy's examples use:
 ```python
 >>> class StDQ(BitMask):
 ...     bits = [
-...         Bit('CR', 0, 'Cosmic ray'),
-...         Bit('GHOST', 1, 'Optical ghost'),
-...         Bit('CLOUDY', 2, 'Cloudy'),
-...         Bit('RAINY', 3, 'Dome closed'),
-...         Bit('WARM', 4, 'Warm pixel'),
-...         Bit('HOT', 5, 'Hot pixel'),
-...         Bit('DEAD', 6, 'Dead pixel'),
-...         Bit('SATURATED', 7, 'Pixel is saturated'),
+...         BitDef('CR', 0, 'Cosmic ray'),
+...         BitDef('GHOST', 1, 'Optical ghost'),
+...         BitDef('CLOUDY', 2, 'Cloudy'),
+...         BitDef('RAINY', 3, 'Dome closed'),
+...         BitDef('WARM', 4, 'Warm pixel'),
+...         BitDef('HOT', 5, 'Hot pixel'),
+...         BitDef('DEAD', 6, 'Dead pixel'),
+...         BitDef('SATURATED', 7, 'Pixel is saturated'),
 ...     ]
 ...
 >>> B = StDQ
@@ -741,7 +741,7 @@ astropy extends a map by subclassing it, with `extend_bit_flag_map`, or with
 
 ```python
 >>> class StCam1DQ(StDQ):
-...     bits = [*StDQ.bits.values(), Bit('BLEED', 8, 'Charge bleed')]
+...     bits = [*StDQ.bits.values(), BitDef('BLEED', 8, 'Charge bleed')]
 ...
 
 ```
@@ -771,7 +771,7 @@ and a mask class to a map, for code that still takes `flag_name_map=`, with
 ...     ImageDQ, name='ImageBitMask', prefix='MASK', module=__name__
 ... )
 >>> list(ImageBitMask.bits.values())
-[Bit('NODATA', 0, 'Pixel has no data'), Bit('SATURATED', 1, 'Pixel is saturated'), Bit('COSMICRAY', 4, '')]
+[BitDef('NODATA', 0, 'Pixel has no data'), BitDef('SATURATED', 1, 'Pixel is saturated'), BitDef('COSMICRAY', 4, '')]
 >>> ImageBitMask.to_flag_name_map()
 <BitFlagNameMap 'ImageBitMask'>
 
@@ -862,8 +862,8 @@ array([False,  True, False,  True])
 
 | astropy | `bitmask` |
 |---|---|
-| `class ImageDQ(BitFlagNameMap): SATURATED = 8, 'Saturated'` | `class ImageBitMask(BitMask): bits = [Bit('SATURATED', 3, 'Saturated')]` |
-| `extend_bit_flag_map('New', ImageDQ, BLEED=16)`, `ImageDQ + [('BLEED', 16)]` | `class New(ImageBitMask): bits = [*ImageBitMask.bits.values(), Bit('BLEED', 4, '...')]` |
+| `class ImageDQ(BitFlagNameMap): SATURATED = 8, 'Saturated'` | `class ImageBitMask(BitMask): bits = [BitDef('SATURATED', 3, 'Saturated')]` |
+| `extend_bit_flag_map('New', ImageDQ, BLEED=16)`, `ImageDQ + [('BLEED', 16)]` | `class New(ImageBitMask): bits = [*ImageBitMask.bits.values(), BitDef('BLEED', 4, '...')]` |
 | `ImageDQ.SATURATED`, `ImageDQ['saturated']` | `int(ImageBitMask.SATURATED)` |
 | An existing map | `BitMask.from_flag_name_map(ImageDQ)`; back with `ImageBitMask.to_flag_name_map()` |
 | `bitfield_to_boolean_mask(dq)`, `ignore_flags=0` | `ImageBitMask.flagged(dq)` |

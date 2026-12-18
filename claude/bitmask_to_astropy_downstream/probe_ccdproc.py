@@ -24,16 +24,16 @@ import numpy as np
 from astropy import units as u
 from astropy.nddata import CCDData, StdDevUncertainty
 from astropy.wcs import WCS
-from bitmask import Bit, BitMask, BitMaskWarning
+from bitmask import BitDef, BitMask, BitMaskWarning
 
 
 class PixelMask(BitMask):
     """A small mask with a retired bit."""
 
     bits = [
-        Bit("BAD", 0, "Bad pixel"),
-        Bit("OLD", 1, "Retired test", retired=True),
-        Bit("SAT", 2, "Saturated"),
+        BitDef("BAD", 0, "Bad pixel"),
+        BitDef("OLD", 1, "Retired test", retired=True),
+        BitDef("SAT", 2, "Saturated"),
     ]
 
 

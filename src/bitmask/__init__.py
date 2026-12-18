@@ -3,7 +3,7 @@ Named bit flags for integer masks.
 """
 
 from .bitmask import (
-    Bit,
+    BitDef,
     BitMask,
     BitMaskCodingError,
     BitMaskError,
@@ -17,7 +17,7 @@ from .version import version
 __version__ = version
 
 __all__ = [
-    "Bit",
+    "BitDef",
     "BitMask",
     "BitMaskCodingError",
     "BitMaskError",

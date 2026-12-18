@@ -19,13 +19,13 @@ import numpy as np
 from ndcube import NDCube
 
 from astropy.wcs import WCS
-from bitmask import Bit, BitMask
+from bitmask import BitDef, BitMask
 
 
 class PixelMask(BitMask):
     """A small mask for a cube."""
 
-    bits = [Bit("BAD", 0, "Bad pixel"), Bit("SKY", 1, "Sky line residual")]
+    bits = [BitDef("BAD", 0, "Bad pixel"), BitDef("SKY", 1, "Sky line residual")]
 
 
 RAW = np.zeros((4, 5), dtype=np.uint8)

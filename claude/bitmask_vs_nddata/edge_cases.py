@@ -18,7 +18,7 @@ from astropy.nddata.bitmask import (
     extend_bit_flag_map,
     interpret_bit_flags,
 )
-from bitmask import Bit, BitMask
+from bitmask import BitDef, BitMask
 
 
 class WideBitMask(BitMask):
@@ -27,7 +27,7 @@ class WideBitMask(BitMask):
     """
 
     prefix = "WIDE"
-    bits = [Bit(f"B{i:02d}", i, f"Bit {i}") for i in range(64)]
+    bits = [BitDef(f"B{i:02d}", i, f"Bit {i}") for i in range(64)]
 
 
 WideDQ = extend_bit_flag_map("WideDQ", **{f"B{i:02d}": 1 << i for i in range(64)})
@@ -121,7 +121,7 @@ def edge_cases():
         ),
         (
             "Declaring a flag above bit 63",
-            "type('X', (BitMask,), {'bits': [Bit('B64', 64, '')]})",
+            "type('X', (BitMask,), {'bits': [BitDef('B64', 64, '')]})",
             "type('X', (BitFlagNameMap,), {'B64': 1 << 64}).B64",
         ),
         (
@@ -131,12 +131,12 @@ def edge_cases():
         ),
         (
             "Two names for one bit",
-            "type('X', (BitMask,), {'bits': [Bit('CR', 4, ''), Bit('COSMICRAY', 4, '')]})",
+            "type('X', (BitMask,), {'bits': [BitDef('CR', 4, ''), BitDef('COSMICRAY', 4, '')]})",
             "type('X', (BitFlagNameMap,), {'CR': 16, 'COSMICRAY': 16}).CR",
         ),
         (
             "The same name twice in one declaration",
-            "type('X', (BitMask,), {'bits': [Bit('CR', 4, ''), Bit('CR', 5, '')]})",
+            "type('X', (BitMask,), {'bits': [BitDef('CR', 4, ''), BitDef('CR', 5, '')]})",
             "type('X', (BitFlagNameMap,), {'CR': 16, 'CR': 32}).CR",
         ),
         (
@@ -188,7 +188,7 @@ def main():
     """
     namespace = {
         "np": np,
-        "Bit": Bit,
+        "BitDef": BitDef,
         "BitMask": BitMask,
         "BitFlagNameMap": BitFlagNameMap,
         "ImageBitMask": ImageBitMask,

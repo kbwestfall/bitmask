@@ -40,13 +40,13 @@ from specutils.manipulation import (
 from astropy import units as u
 from astropy.modeling import models
 from astropy.nddata import StdDevUncertainty
-from bitmask import Bit, BitMask
+from bitmask import BitDef, BitMask
 
 
 class PixelMask(BitMask):
     """A small mask for a spectrum."""
 
-    bits = [Bit("BAD", 0, "Bad pixel"), Bit("SKY", 1, "Sky line residual")]
+    bits = [BitDef("BAD", 0, "Bad pixel"), BitDef("SKY", 1, "Sky line residual")]
 
 
 SIZE = 50
