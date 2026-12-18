@@ -5,12 +5,21 @@ incorporates.
 
 ## Adapted code
 
+**MaNGA Data Analysis Pipeline** (`MANGADAP_LICENSE.md`): BSD 3-Clause.
+https://github.com/sdss/mangadap
+
+`src/bitmask/bitmask.py` is adapted from `mangadap/util/bitmask.py`, the
+original implementation of its `BitMask` class, which came by way of PypeIt
+(`pypeit/core/bitmask.py`) and `dc3` (`dc3/core/bitmask.py`). The module
+carries an attribution note in its docstring.
+
 **PypeIt** (`PYPEIT_LICENSE.md`): BSD 3-Clause. https://github.com/pypeit/PypeIt
 
-`src/bitmask/bitmask.py` is adapted from `pypeit/core/bitmask.py`,
-`pypeit/images/bitmaskarray.py` and `pypeit/pkg/exceptions.py`. They came by
-way of `dc3` (`dc3/core/bitmask.py` and `dc3/pkg/exceptions.py`), where they
-were first adapted. The module carries an attribution note in its docstring.
+The mask instance, which holds an integer array, and the exceptions in
+`src/bitmask/bitmask.py` are adapted from PypeIt's
+`pypeit/images/bitmaskarray.py` and `pypeit/pkg/exceptions.py`, by way of
+`dc3` (`dc3/pkg/exceptions.py`). PypeIt's `BitMaskArray` became the
+`BitMask` instance when the two classes were merged.
 
 **Astropy** (`ASTROPY_LICENSE.md`): BSD 3-Clause. https://github.com/astropy/astropy
 

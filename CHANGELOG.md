@@ -18,6 +18,9 @@ All notable changes to `bitmask` are recorded here. Versions are git tags; see
   Python 3.12–3.14, at the oldest supported dependencies, and on macOS and
   Windows, plus the style checks.
 - Added the BSD 3-Clause license.
+- Attributed `BitMask` to its original implementation in the MaNGA DAP
+  (`mangadap/util/bitmask.py`), and added its license to `licenses/`, beside
+  PypeIt's.
 - Added usage documentation to `README.md`, with its examples run as doctests.
 - Fixed: the limit of 64 bits is now checked when a `BitMask` subclass is
   declared. `nbits` and `max_value` are now class attributes.
@@ -121,3 +124,5 @@ All notable changes to `bitmask` are recorded here. Versions are git tags; see
 - Each shared method (`flagged`, `turn_on`, ...) is now defined once on
   `BitMask`, with one docstring for its class and instance forms; the class
   forms are no longer methods of `BitMaskMeta`. `select` is keyword-only.
+- Added `mask_or`, which combines two masks, keeping the bits of two masks of
+  the same class; it can be the `handle_mask` of `NDData` arithmetic.

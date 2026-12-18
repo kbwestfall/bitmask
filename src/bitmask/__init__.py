@@ -11,6 +11,7 @@ from .bitmask import (
     BitMaskWarning,
     BitPlane,
     BitSelector,
+    mask_or,
 )
 from .version import version
 
@@ -25,4 +26,5 @@ __all__ = [
     "BitMaskWarning",
     "BitPlane",
     "BitSelector",
+    "mask_or",
 ]

@@ -8,9 +8,10 @@ array. The bit definitions can be recorded in a FITS header and checked when a
 mask is read back, so that a stored mask is never reinterpreted under
 different definitions.
 
-`bitmask` is adapted from the bitmask classes in
-[PypeIt](https://github.com/pypeit/PypeIt) (BSD 3-Clause); see
-`licenses/README.md`.
+`bitmask` is adapted from the `BitMask` class of the
+[MaNGA Data Analysis Pipeline](https://github.com/sdss/mangadap) and the
+`BitMaskArray` class of [PypeIt](https://github.com/pypeit/PypeIt) (both BSD
+3-Clause); see `licenses/README.md`.
 
 ## Installation
 
@@ -538,13 +539,16 @@ PixelBitMask(shape=(1, 3), dtype=uint8; 1 of 3 flagged; SATURATED: 1)
 
 ```
 
-Arithmetic keeps the bits only when the masks are combined with
-`np.bitwise_or`; the default, `np.logical_or`, gives a boolean array, True
+Arithmetic keeps the bits when the masks are combined with `mask_or`. It
+combines two masks of the same class with `np.bitwise_or`, and any other pair
+with `np.logical_or`, warning if two masks of different classes lose their
+bits. The default, `np.logical_or`, always gives a boolean array, True
 wherever any bit is set. `CCDData` turns any mask into a boolean array when
 it's set:
 
 ```python
->>> nd.add(NDDataRef(data, mask=other), handle_mask=np.bitwise_or).mask.array
+>>> from bitmask import mask_or
+>>> nd.add(NDDataRef(data, mask=other), handle_mask=mask_or).mask.array
 array([[5, 0, 0],
        [0, 0, 6]], dtype=uint8)
 >>> nd.add(NDDataRef(data, mask=other)).mask

@@ -17,7 +17,7 @@ other path is relative to the top of the repository, where commands are run.
 | 2. Definitions and output | Done; committed as `8a9b845`; CI passes on GitHub |
 | 3. Replacing astropy's functions | Done; committed as `141339c`; CI passes on GitHub |
 | 4. Documentation | Done; committed as `99bd7df` and `220fd4b`; CI passes on GitHub |
-| 5. The astropy branch | Not started |
+| 5. The astropy branch | In progress |
 | 6. The APE | Not started |
 
 ## Phase 0: astropy's conventions and dependency floors
@@ -926,13 +926,18 @@ No questions needed settling before starting: the plan lists what each item cove
 Recorded 2026-12-17, to be picked up when Phase 5 starts.
 
 **Ready.**
-- The astropy fork's `main` was merged with upstream, and Phase 5 works on a `bitmask` branch
-  off it, at `~/Work/packages/astropy/astropy` (`034f9afa2`, 0 commits ahead of or behind
-  upstream `main` when recorded). All astropy development happens on that branch.
-- Upstream hasn't changed `nddata/bitmask.py`, `nddata/tests/test_bitmask.py` or
-  `docs/nddata/bitmask.rst` since the version copied in Phase 3 (`b5d0542379`).
-- The development environment, `~/.virtualenvs/astropy`, was rebuilt from the branch with
-  `pip install -e ".[dev]"` (astropy 9.0.0.dev85, numpy 2.5.5, Python 3.13).
+- The astropy fork's `main` was merged with upstream again on 2026-12-18, and the `bitmask`
+  branch rebased onto it, at `~/Work/packages/astropy/astropy` (`859c5de848`, 0 commits
+  ahead of or behind upstream `main`). All astropy development happens on that branch.
+- Upstream hasn't changed `nddata/bitmask.py`, `nddata/tests/test_bitmask.py`,
+  `docs/nddata/bitmask.rst`, `ndarithmetic.py`, `compat.py` or `ccddata.py` since the version
+  copied in Phase 3 (`b5d0542379`); the only `nddata` change is a docs fix in
+  `docs/nddata/nddata.rst`.
+- The development environment, `~/.virtualenvs/astropy`, has the branch installed in
+  editable mode with the `dev` dependency group (`pip install -e . --group dev`: `dev` is a
+  PEP 735 group in astropy, not an extra): astropy 9.0.0.dev89, numpy 2.5.5, Python 3.13.
+- Baseline before any change: `python -m pytest astropy/nddata docs/nddata` gives 1338
+  passed, 2 skipped.
 - The checkout has an untracked `tmp` file of the user's, which stays out of every commit.
 
 **First: selection strings (D52), now done.** Before Phase 5, and in this repository, so that the
@@ -1286,6 +1291,157 @@ of R3; (3) R12: separate `BitMask` and `BitSelector`, with the interface between
 to the user before it is implemented; (4) R15 and R16; (5) decide on R9 before Phase 5; (6) add
 R13 to item 4 of "To settle" (now S8). All six are done; step 6 became R13's removal of `to_dict`.
 
+## Phase 5: the astropy branch
+
+Started 2026-12-18, on the `bitmask` branch at `~/Work/packages/astropy/astropy`
+(`859c5de848`). The changes are left uncommitted for the user.
+
+### Step 1: the module and its tests
+
+- **`astropy/nddata/bitmask.py`** is `src/bitmask/bitmask.py` at `7b8febe`, with these
+  changes:
+  - astropy's license line at the top;
+  - the attribution note points to `licenses/MANGADAP_LICENSE.rst` and
+    `licenses/PYPEIT_LICENSE.rst`, added to astropy's `licenses/` (copies of the files in
+    this repository's `licenses/`; D59);
+  - the note on the deprecated interface and the comment where it begins now describe
+    it as this module's earlier content, not a copy;
+  - the change markers read "Added for the deprecation" and "Changed for the deprecation"
+    rather than "in bitmask";
+  - three `~bitmask.` references read `~astropy.nddata.`;
+  - `__doctest_skip__` (D58).
+
+  The deprecated section was compared with upstream's `bitmask.py`: it differs only by the
+  marked changes. `_DEPRECATED_SINCE` stays `"9.0"`, the version in development.
+- **`astropy/nddata/tests/test_bitmask.py`** combines the two files (D55): this
+  repository's `tests/test_bitmask.py`, importing from `astropy.nddata`, followed by
+  astropy's original tests, in the last block, which begins with this repository's tests
+  of the deprecated interface. In place of the module-level `pytestmark`, each of astropy's
+  32 original tests is marked `@ignore_deprecation`, so the mark goes with the block. The one
+  other change is the module name expected by `test_from_flag_name_map`
+  (`astropy.nddata.bitmask`). 717 tests, as here.
+- **The copies are made by two scripts** in `claude/bitmask_to_astropy_scripts/`, run from
+  any directory: `copy_module.py` writes `astropy/nddata/bitmask.py`, and `combine_tests.py`
+  writes `astropy/nddata/tests/test_bitmask.py`. Each applies its changes as exact
+  replacements, and stops before writing anything if one doesn't match once. With
+  `--check`, each only reports whether the astropy file already matches.
+- **`docs/nddata/bitmask.rst`** gets a `.. deprecated:: 9.0` note pointing to `BitMask`,
+  and a hidden doctest that ignores the deprecation warnings for the page (D58).
+- **Checks:** `python -m pytest astropy/nddata docs/nddata` gives 1929 passed, 6 skipped
+  (the baseline's 2, plus the 4 deprecated docstrings); `ruff check` and
+  `ruff format --check` (0.17.7, astropy's configuration) are clean on both files.
+
+### Step 2: `NDData`, arithmetic, `CCDData` and the deprecations
+
+All in the astropy branch, uncommitted.
+
+- **`NDDataArray`'s mask setter** (`compat.py`), inherited by `CCDData`, keeps a `BitMask`
+  instance. One with no array raises `ValueError`, as does one whose shape differs from the
+  data's. Everything else is converted to booleans, as before. The base `NDData` is
+  unchanged. The `mask` parameters of both classes document it.
+- **The arithmetic default** (`mixins/ndarithmetic.py`) is a public function, `mask_or`,
+  defined in `bitmask.py` and exported from `astropy.nddata` (D60):
+  - two masks of the same class are combined with `np.bitwise_or`;
+  - two masks of different classes are combined with `np.logical_or`, with a
+    `BitMaskWarning` that the bits were dropped;
+  - every other pair uses `np.logical_or`.
+
+  S2 called for a sentinel. A function meets the same need: it is a different object from
+  `np.logical_or`, so an explicit `logical_or` can still be told apart. It is also a
+  callable, the type `handle_mask` already documents, so `_arithmetic` needs no special
+  case, and code can pass it explicitly.
+
+  It was first `combine_masks`, in `mixins/ndarithmetic.py`. That name is already public as
+  `astropy.utils.masked.combine_masks`, which takes a sequence of masks, and every rule the
+  function applies is about `BitMask`. As `mask_or`, after `numpy.ma.mask_or(m1, m2)`, it
+  sits beside `BitMask` in `bitmask.py`, and so is also in `src/bitmask/bitmask.py`, with
+  its tests in `tests/test_bitmask.py`; the arithmetic tests stay in
+  `test_ndarithmetic.py`.
+
+  An explicit `handle_mask=np.logical_or` gives a boolean with no warning, and an explicit
+  `np.bitwise_or` with a mixed pair raises `BitMaskError` from the operator itself (D54).
+  `add`, `subtract`, `multiply` and `divide` document the new default with a
+  `versionchanged`. Collapse operations (`sum`, `mean`, `min`, `max`) go through
+  `astropy.utils.masked`, as before, so their mask is boolean.
+- **`CCDData` and FITS** (`ccddata.py`):
+  - `to_hdu` (and so `write`) writes a `BitMask` mask as its integers, with
+    `type(mask).to_header()` in the mask extension's header;
+  - `fits_ccddata_reader` takes `mask_bitmask=`. If it is given, it validates the cards
+    (`validate_header`) and returns `mask_bitmask(raw)`. A file without cards raises
+    `BitMaskError`, and an argument that isn't a `BitMask` subclass raises `TypeError`.
+    Without it, the mask is boolean, as before.
+
+  The round trip keeps the bits and the integer type (`uint8`, `int16`, `uint16`, `int32`,
+  `int64`; signed types come back big-endian, as FITS stores them).
+- **The audit of mask conversions in `astropy/nddata`** (S1, D57), over every code line that
+  mentions a mask:
+
+  | Where | Form | With a `BitMask` | Change |
+  |---|---|---|---|
+  | `compat.py`, mask setter | `np.asarray(value, dtype=bool)` | would drop the bits | `BitMask` branch first |
+  | `ccddata.py`, `to_hdu` | `mask.astype(np.uint8)` | `AttributeError` | `BitMask` branch first |
+  | `nduncertainty.py`, `_get_err_at_extremum` | `mask.reshape(...)` | `AttributeError` | converted to booleans first |
+  | `compat.py`, `__array__` and `__array_wrap__`; `nduncertainty.py`, collapse | `np.ma.masked_array(x, mask)` | works (booleans) | none |
+  | `nddata.py`, `__repr__`; `ndarithmetic.py`, collapse | `Masked(data, mask=mask)` | works (booleans) | none |
+  | `ndarithmetic.py`, collapse with `operation_ignores_mask` | `np.ma.masked_array` | works (booleans) | none |
+  | `ndslicing.py`, `_slice_mask` | `mask[item]` | a mask of the same class | none |
+  | `nddata.py`, `__init__`; `ndarithmetic.py`, one mask or `first_found` | `deepcopy(mask)` | works | none |
+  | `compat.py`, `convert_unit_to` | `mask.copy()` | works | none |
+  | `decorators.py`, `support_nddata` | passes `mask` through | works | none |
+
+  `utils.py` (`Cutout2D`), `blocks.py` and `covariance.py` don't touch masks. Indexing data
+  with a `BitMask` mask (`nd[nd.mask]`, as in a doctest of `ndslicing.py` with a boolean mask)
+  raises, as D30 intends. The `ccdproc` and `specutils` side of the audit is recorded in
+  [`bitmask_to_astropy_downstream.md`](bitmask_to_astropy_downstream.md).
+- **The deprecations** (S5), each issuing one `AstropyDeprecationWarning` per call that
+  points to a `BitMask` mask:
+  - `NDDataArray(flags=...)` and `CCDData(flags=...)`, and reading or setting `.flags`. The
+    constructor and the FITS reader set the flags through a new private `_set_flags`, so they
+    don't warn a second time. Flags carried over from an `NDDataArray` given as the data
+    don't warn;
+  - `FlagCollection`, through astropy's `deprecated` decorator;
+  - `hdu_flags` in `to_hdu` (so in `write`) and in `fits_ccddata_reader`; the reader builds
+    its `FlagCollection` without a second warning;
+  - `support_nddata` reads `flags` with the warning suppressed, since it reads every
+    supported property whether the function uses it or not.
+
+  The deprecated functions of `bitmask.py` were already deprecated in step 1.
+- **Documentation.** `docs/nddata/ccddata.rst` gets a short `BitMask` example (a mask
+  class, `CCDData`, `write`, and `read` with `mask_bitmask`), a `.. deprecated:: 9.0` note on
+  flags, and a hidden doctest that ignores the deprecation warnings of the flags examples
+  (D61). The parameter docstrings carry `versionadded`, `versionchanged` and `deprecated`
+  notes.
+- **Tests.**
+  - The existing tests of flags (9 in `test_compat.py` and `test_ccddata.py`) are marked
+    `@ignore_flags_deprecation`, a filter on the three deprecation messages, and
+    `test_flag_collection.py` filters the `FlagCollection` warning for the module.
+  - New tests: in `test_compat.py`, the setter, slicing, `np.ma`, copies and the flags
+    warnings; in `mixins/tests/test_ndarithmetic.py`, the default, each `handle_mask` case
+    and collapse operations; in `test_ccddata.py`, `to_hdu`, the round trip for five
+    integer types, reading without a class, the refusals, and the `flags`,
+    `FlagCollection` and `hdu_flags` warnings.
+- **Found upstream, not changed.** `min` or `max` along an axis with
+  `propagate_uncertainties=True` raises `AttributeError` when the data have **no** mask
+  (`_get_err_at_extremum` reshapes `None`). It is independent of this work; the fix above
+  only covers a `BitMask` mask.
+- **Checks:**
+  - `python -m pytest astropy/nddata docs/nddata`: 1962 passed, 6 skipped;
+  - `convolution`, `io/fits`, `io/registry`, `modeling`, `table` and `wcs`, the other
+    subpackages that import `astropy.nddata`: 10029 passed, 192 skipped, 134 xfailed;
+  - `ruff check` and `ruff format --check` are clean on `astropy/nddata` and `docs/nddata`.
+
+### The original implementation is attributed (D59)
+
+The user pointed out (2026-12-18) that `BitMask` was first written as
+`mangadap/util/bitmask.py` in the MaNGA Data Analysis Pipeline (`~/Work/packages/mangadap`,
+BSD 3-Clause, copyright SDSS), and that its license was not carried into PypeIt or `dc3`. So
+`BitMask` is now attributed to the MaNGA DAP, whose license is added as
+`licenses/MANGADAP_LICENSE.md` here and `licenses/MANGADAP_LICENSE.rst` in the astropy branch.
+PypeIt's license stays: `BitMaskArray` (`pypeit/images/bitmaskarray.py`), which became the
+`BitMask` instance, and the exceptions (`pypeit/pkg/exceptions.py`) were PypeIt's own. The
+module docstring, `licenses/README.md`, `README.md`, `AGENTS.md` and `bitmask_vs_nddata.md`
+give both sources.
+
 ## Deviations from the plan
 
 | # | Phase | Item | Deviation | Status |
@@ -1346,4 +1502,8 @@ R13 to item 4 of "To settle" (now S8). All six are done; step 6 became R13's rem
 | D54 | 5 | S2 | An explicit `handle_mask` is done as requested: `bitwise_or` with mixed masks refused, `logical_or` logical for masks of the same class; the default becomes a sentinel that keeps §8's bitwise default | Phase 5 |
 | D55 | 5 | S7 | One combined `test_bitmask.py`, the deprecated code's tests in one block | Phase 5 |
 | D56 | 5, 6 | S6 | No downstream issues or drafts in Phase 5; the `specutils` bug reported when the APE is submitted (a Phase 6 step) | Phase 6 |
-| D57 | 5, 6 | S1 | The audit also covers `ccdproc` and `specutils`, for a downstream migration guide; results listed in the APE | Phase 5 |
+| D57 | 5, 6 | S1 | The audit also covers `ccdproc` and `specutils`, for a downstream migration guide; results listed in the APE | Audit done in Phase 5; the APE in Phase 6 |
+| D58 | 5 | 1 | The deprecated interface's doctests: docstrings skipped with `__doctest_skip__`; `docs/nddata/bitmask.rst` marked deprecated, with its warnings ignored | Done |
+| D59 | 5 | — | `BitMask` attributed to the MaNGA DAP's `mangadap/util/bitmask.py`, whose license joins PypeIt's | Done |
+| D60 | 5 | 2 | The default `handle_mask` is a public function, `mask_or` in `bitmask.py` (first `combine_masks` in `ndarithmetic.py`), rather than a sentinel | Done |
+| D61 | 5 | 2 | `docs/nddata/ccddata.rst` gets a `BitMask` example and a deprecation note on flags | Done |

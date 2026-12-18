@@ -23,6 +23,7 @@ from bitmask import (
     BitMaskWarning,
     BitPlane,
     BitSelector,
+    mask_or,
 )
 from bitmask.bitmask import (
     BitFlagNameMap,
@@ -2456,6 +2457,70 @@ def test_bit_63_through_a_mask():
     )
     assert mask.flagged_bits(0) == ["B63"], (
         "Bit 63 was not reported at a selected element"
+    )
+
+
+# ----------------------------------------------------------------------
+# Combining two masks
+# ----------------------------------------------------------------------
+def test_mask_or_keeps_the_bits_of_one_class():
+    """Two masks of the same class are combined bit by bit."""
+    mask1 = ImageBitMask(np.array([1, 0, 8], dtype=np.uint8))
+    mask2 = ImageBitMask(np.array([2, 0, 8], dtype=np.uint8))
+    combined = mask_or(mask1, mask2)
+    assert type(combined) is ImageBitMask, "The result is not a mask of the class"
+    assert_array_equal(
+        combined.array, [3, 0, 8], err_msg="The bits of both masks were not kept"
+    )
+    assert combined.array is not mask1.array, "The result shares the first array"
+    assert_array_equal(mask1.array, [1, 0, 8], err_msg="The first mask was changed")
+
+
+@pytest.mark.parametrize(
+    "mask1, mask2",
+    [
+        (np.array([True, False, False]), np.array([False, False, True])),
+        (ImageBitMask(np.array([4, 0, 0], dtype=np.uint8)), [False, False, True]),
+        ([True, False, False], ImageBitMask(np.array([0, 0, 64], dtype=np.uint8))),
+        (np.array([1, 0, 0]), np.array([0, 0, 2])),
+    ],
+    ids=["booleans", "mask-and-list", "list-and-mask", "integers"],
+)
+def test_mask_or_gives_booleans_without_two_masks(mask1, mask2):
+    """Any pair without two masks of one class is combined as booleans."""
+    combined = mask_or(mask1, mask2)
+    assert isinstance(combined, np.ndarray), "The result is not an array"
+    assert combined.dtype == bool, "The result is not boolean"
+    assert_array_equal(
+        combined,
+        [True, False, True],
+        err_msg="An element is not masked exactly where either mask is set",
+    )
+
+
+def test_mask_or_warns_for_two_classes():
+    """Masks of two classes are combined as booleans, with a warning."""
+    mask1 = ImageBitMask(np.array([1, 0, 0], dtype=np.uint8))
+    mask2 = OtherBitMask(np.array([0, 0, 2], dtype=np.uint8))
+    with pytest.warns(
+        BitMaskWarning,
+        match=r"of two classes, ImageBitMask and OtherBitMask, .* bits were dropped",
+    ):
+        combined = mask_or(mask1, mask2)
+    assert_array_equal(
+        combined,
+        [True, False, True],
+        err_msg="Masks of two classes were not combined as booleans",
+    )
+
+
+def test_mask_or_passes_keywords_to_the_ufunc():
+    """Keywords such as out are passed to the ufunc."""
+    out = np.zeros(3, dtype=bool)
+    result = mask_or([True, False, False], [False, False, True], out=out)
+    assert result is out, "The result was not written into out"
+    assert_array_equal(
+        out, [True, False, True], err_msg="out does not hold the combined mask"
     )
 
 

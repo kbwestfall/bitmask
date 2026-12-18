@@ -590,7 +590,7 @@ for this array.
 | Maintained by | You, as a small package installed from GitHub, until it moves into astropy as the plan proposes | The astropy project. Its documentation is written around HST data-quality arrays. |
 | Documentation | `README.md` and docstrings, all of it doctested, with a migration guide from astropy | `docs/nddata/bitmask.rst` and docstrings, doctested |
 | Interface stability | Pre-1.0, so it can change as needed | Stable. Changes go through astropy's deprecation process. |
-| License | BSD-3 (adapted from PypeIt, also BSD-3) | BSD-3 |
+| License | BSD-3 (adapted from the MaNGA DAP and PypeIt, also BSD-3) | BSD-3 |
 
 | | Pros | Cons |
 |---|---|---|

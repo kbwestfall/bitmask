@@ -1,7 +1,8 @@
 # bitmask — working notes for agents
 
 `bitmask` provides `BitMask`, with `BitSelector` and `BitPlane`, extracted from
-`dc3/core/bitmask.py`, which was itself adapted from PypeIt (BSD-3). `BitMaskArray`, its
+`dc3/core/bitmask.py`, which was itself adapted from PypeIt (BSD-3); the original `BitMask`
+is `mangadap/util/bitmask.py` in the MaNGA DAP (BSD-3), and PypeIt added `BitMaskArray`. `BitMaskArray`, its
 former array class, was merged into `BitMask` in Phase 1 of the plan.
 `claude/bitmask_development.md` describes the module as it was extracted, the defects to fix,
 and the decisions that were open then.

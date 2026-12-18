@@ -23,18 +23,22 @@ means.  The class interprets raw integer arrays, and an instance holds one:
 
 .. note::
 
-    Adapted from ``dc3/core/bitmask.py`` and ``dc3/pkg/exceptions.py`` in
-    ``dc3``, themselves adapted from ``pypeit/core/bitmask.py``,
-    ``pypeit/images/bitmaskarray.py`` and ``pypeit/pkg/exceptions.py`` in
-    `PypeIt <https://github.com/pypeit/PypeIt>`__ (BSD 3-Clause); see
-    ``licenses/README.md``.
+    Adapted from ``mangadap/util/bitmask.py`` in the `MaNGA Data Analysis
+    Pipeline <https://github.com/sdss/mangadap>`__ (BSD 3-Clause; see
+    ``licenses/MANGADAP_LICENSE.md``), the original implementation of
+    :class:`BitMask`, by way of ``pypeit/core/bitmask.py`` in `PypeIt
+    <https://github.com/pypeit/PypeIt>`__ and ``dc3/core/bitmask.py`` in
+    ``dc3``.  The instance holding an array, and the exceptions, are adapted
+    from ``pypeit/images/bitmaskarray.py`` and ``pypeit/pkg/exceptions.py`` in
+    PypeIt (BSD 3-Clause; see ``licenses/PYPEIT_LICENSE.md``), by way of
+    ``dc3/core/bitmask.py`` and ``dc3/pkg/exceptions.py``.
 
-    Two things differ from PypeIt.  **Bits are declared in the class body**,
-    as a list of :class:`BitDef` objects, rather than passed to the constructor
-    as parallel lists of keys and descriptions that must be kept in register.
-    And one class both interprets raw arrays and, as an instance, holds one,
-    with no file-format machinery; serializing it is the job of whatever
-    datamodel uses it.
+    Two things differ from those sources.  **Bits are declared in the class
+    body**, as a list of :class:`BitDef` objects, rather than passed to the
+    constructor as parallel lists of keys and descriptions that must be kept
+    in register.  And one class both interprets raw arrays and, as an
+    instance, holds one, with no file-format machinery; serializing it is the
+    job of whatever datamodel uses it.
 
     The deprecated functions and classes of :mod:`astropy.nddata.bitmask`
     (:func:`bitfield_to_boolean_mask`, :func:`interpret_bit_flags`,
@@ -186,6 +190,7 @@ __all__ = [
     "bitfield_to_boolean_mask",
     "extend_bit_flag_map",
     "interpret_bit_flags",
+    "mask_or",
 ]
 
 
@@ -3916,6 +3921,55 @@ class BitMask(NDArrayOperatorsMixin, metaclass=BitMaskMeta):
         )
         flag_name_map._locked = True
         return flag_name_map
+
+
+def mask_or(mask1, mask2, **kwargs):
+    """
+    Combine two masks, keeping the bits of two masks of the same class.
+
+    This is :func:`numpy.ma.mask_or` for masks that may be :class:`BitMask`
+    instances.  Two masks of the same :class:`BitMask` subclass are combined
+    with :func:`numpy.bitwise_or`, so that the result is a mask of that class
+    with the bits of both.  Any other pair of masks is combined with
+    :func:`numpy.logical_or`, giving a boolean array in which an element is
+    masked where either mask is set; for a :class:`BitMask` that means any bit,
+    declared or not.
+
+    It is meant as the ``handle_mask`` of the arithmetic methods of
+    :class:`~astropy.nddata.NDData` subclasses, such as
+    :meth:`~astropy.nddata.NDArithmeticMixin.add`, where it keeps the bits of
+    the operands' masks.
+
+    Parameters
+    ----------
+    mask1, mask2 : array-like or :class:`BitMask`
+        The masks.
+    **kwargs
+        Passed to the ufunc.
+
+    Returns
+    -------
+    :class:`BitMask` or :class:`numpy.ndarray`
+        The combined mask: a new instance of the masks' class for two masks of
+        the same class, and a boolean array otherwise.
+
+    Warns
+    -----
+    BitMaskWarning
+        Issued for two masks of different classes, whose bits cannot be
+        combined, so that the result is boolean.
+    """
+    if isinstance(mask1, BitMask) and isinstance(mask2, BitMask):
+        if type(mask1) is type(mask2):
+            return np.bitwise_or(mask1, mask2, **kwargs)
+        warnings.warn(
+            f"The masks are of two classes, {type(mask1).__name__} and "
+            f"{type(mask2).__name__}, whose bits mean different things, so they "
+            "were combined as booleans and the bits were dropped.",
+            BitMaskWarning,
+            stacklevel=2,
+        )
+    return np.logical_or(mask1, mask2, **kwargs)
 
 
 # ----------------------------------------------------------------------

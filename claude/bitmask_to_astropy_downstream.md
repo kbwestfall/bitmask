@@ -155,6 +155,87 @@ in `_mask`, as if the setter kept it. The last two columns are plain masks, for 
 | `cube.rebin((2, 1))` | `AttributeError`: no `reshape` (`ndcube/ndcube.py`, line 1329) |
 | `cube + cube` | `TypeError` for any two cubes (not specific to masks) |
 
+## Audit of mask conversions (S1, D57)
+
+Done in Phase 5 (2026-12-18), for the downstream migration guide and the APE. Every source
+line of `ccdproc` (`30e926f`) and `specutils` (`733aaf2`) that mentions a mask was read, tests
+and docs excluded. The outcomes were run in the scratch environment above, with the current
+`bitmask` first on the path and astropy's setter patched to keep a `BitMask`, as Phase 5 does.
+Outcomes marked "by reading" were not run. The probe scripts were throwaway and are not kept.
+The `astropy/nddata` side is in the implementation log, under Phase 5, step 2.
+
+### `ccdproc`
+
+`_set_mask` converts with a type, `xp.asarray(value, dtype=xp.bool, ...)`, so every path that
+wraps, copies (`_copy_ccddata`) or slices (`_slice_ccddata`) an image works, and sees "any
+bit set", undeclared bits included. What remains are the functions that read the user's
+`ccd.mask` directly, and `CCDData.copy()`, which keeps a `BitMask` under Phase 5:
+
+| Where | Code | Outcome with a `BitMask` |
+|---|---|---|
+| `core.py`, `ccd_process` | `_is_array(bad_pixel_mask)` | `TypeError` (`array_namespace` rejects it) |
+| `core.py`, `wcs_project` | `_to_numpy(ccd.mask)` | `TypeError`; `_warn_host_copy` before it skips the mask silently |
+| `core.py`, `cosmicray_lacosmic` | `_to_numpy(mask)` | `TypeError` |
+| `core.py`, `sigma_func` | `xp.asarray(mask, device=...)` | `BitMaskError` (no type) |
+| `core.py`, `rebin` (deprecated) | `ccd.copy()`, then `rebin(nccd.mask, ...)` | `TypeError`; boolean before Phase 5, when the copy converted |
+| `core.py`, `cosmicray_median`; `combiner.py`, `Combiner` | `xp.asarray(mask, dtype=xp.bool, ...)` | Works; any bit set |
+| `combiner.py`, `combine` | `_set_mask(ccd, ccd.mask)` | Works; any bit set |
+
+The changes `ccdproc` would need:
+- give `sigma_func`'s conversion a type;
+- convert with a type before `_is_array`, `_to_numpy` or `_warn_host_copy` sees a mask, in
+  `wcs_project` and `cosmicray_lacosmic`;
+- accept a `BitMask` for `bad_pixel_mask` in `ccd_process`;
+- use `_copy_ccddata` in `rebin`;
+- decide whether `_set_mask` keeps a `BitMask`, at least for numpy data. Today it turns
+  every mask into "any bit set", not `flagged()`.
+
+### `specutils`
+
+The `Spectrum` mask setter's `np.array(value)` has no type, so it raises `BitMaskError`, and
+so does everything that rebuilds a `Spectrum`. `SpectrumCollection` stores any mask
+unconverted, so it alone keeps a `BitMask`. The lines below the setter are what a `BitMask`
+would meet if the setter kept it:
+
+| Where | Code | Outcome with a `BitMask` |
+|---|---|---|
+| `spectrum.py`, mask setter | `np.array(value)` | `BitMaskError` |
+| `spectrum.py`, `__getitem__`, `with_spectral_axis_unit` and others that rebuild | `mask=self.mask[item]`, then the setter | `BitMaskError` at the setter |
+| `spectrum.py`, `collapse` | `np.where(self.mask != 0)` | `BitMaskError` |
+| `spectrum.py`, flux arithmetic | `NDDataArray(..., mask=...)`, then `Spectrum(mask=...)` | Boolean today; under Phase 5 the mask stays a `BitMask` and the setter raises (by reading) |
+| `analysis/flux.py`, `location.py`, `uncertainty.py`, `width.py` (8 functions) and `fitting/fitmodels.py`, `fit_lines` | `flux[~mask]` | `BitMaskError` at the indexing; `~mask` itself toggles the declared bits |
+| `spectrum_collection.py`, `from_spectra` | `np.array([spec.mask ...])` | `BitMaskError` |
+| `manipulation/utils.py`, `excise_regions`; `spectrum.py`, `move_spectral_axis` | `np.delete(mask, ...)`, `np.swapaxes(mask, ...)` | Works, but the result is plain integers, an integer mask |
+| `io/default_loaders/tabular_fits.py`, `wcs_fits.py` (`wcs1d`); `io/asdf/converters.py` | the mask written as a column, an HDU or an asdf node | `ValueError`, `TypeError` and `ValidationError` respectively |
+| `spectrum.py`, `__deepcopy__`; `manipulation.py`, `snr_threshold` | `deepcopy(mask)`; a new mask replaces the old | Works |
+
+The loaders build their own booleans from integer FITS data, and don't touch an `NDData`
+mask; `jwst_reader.py` and `wcs_fits.py` pass integer DQ arrays as the mask, which is the
+integer-mask bug above.
+
+The changes `specutils` would need:
+- in the `Spectrum` setter, keep a `BitMask` or convert with `np.asarray(value, dtype=bool)`,
+  and check `SpectrumCollection`'s mask the same way;
+- replace `~mask` with `~np.asarray(mask, dtype=bool)` (or `~mask.flagged()`) at the nine
+  analysis sites, which also fixes the integer-mask bug;
+- replace `mask != 0` in `collapse`, and give `from_spectra`'s `np.array` a type;
+- convert, or rewrap as `type(mask)(...)`, after `np.delete` and `np.swapaxes`;
+- write `mask.array` with `type(mask).to_header()`, or a boolean, in the three writers.
+
+### The forms, across all three packages
+
+| Form | `astropy/nddata` | `ccdproc` | `specutils` |
+|---|---|---|---|
+| Conversion without a type | — | 1 | 2 |
+| Conversion to `bool` (works; any bit set) | 1, changed to keep the mask | 4 | — |
+| `~mask` and indexing with a mask | — | — | 9 sites |
+| Comparison with a number | — | — | 1 |
+| Missing array method (`astype`, `reshape`) | 2, both changed | — | — |
+| Array-API namespace | — | 4 raise | — |
+| numpy function returning plain integers | — | — | 2 |
+| Writing the mask to a file | 1, changed to write the bits | — | 3 raise |
+| `np.ma`, `Masked`, `deepcopy`, slicing, `copy()` | all work | work | work |
+
 ## What follows for Phase 5 and the APE
 
 The points this review raises are merged with the implementation log's own in one list,
