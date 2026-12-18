@@ -385,9 +385,9 @@ def _prefix_problem(prefix):
         r"T(BCOL|FORM|TYPE|UNIT|SCAL|ZERO|NULL|DISP|DIM|DMIN|DMAX|LMIN|LMAX)",
         r"P(TYPE|SCAL|ZERO)",
         # The WCS papers: image headers, binary tables and pixel lists.
-        r"C(TYPE|UNIT|RPIX|RVAL|DELT|ROTA|RDER|SYER|NAME)",
-        r"TC(TYP|UNI|RPX|RVL|DLT|ROT|RDE|SYE|NAM)",
-        r"[0-9]+C(TYP|UNI|RPX|RVL|DLT|ROT|RDE|SYE|NAM)",
+        r"C(TYPE|UNIT|RPIX|RVAL|DELT|ROTA|RDER|SYER|NAME)",  # codespell:ignore delt
+        r"TC(TYP|UNI|RPX|RVL|DLT|ROT|RDE|SYE|NAM)",  # codespell:ignore nam
+        r"[0-9]+C(TYP|UNI|RPX|RVL|DLT|ROT|RDE|SYE|NAM)",  # codespell:ignore nam
         r"(PC|CD|PV|PS|TP|TC|TV|TS)[0-9]+_",
         # SIP distortion coefficients.
         r"(A|B|AP|BP)_[0-9]+_",

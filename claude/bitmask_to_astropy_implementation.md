@@ -17,7 +17,7 @@ other path is relative to the top of the repository, where commands are run.
 | 2. Definitions and output | Done; committed as `8a9b845`; CI passes on GitHub |
 | 3. Replacing astropy's functions | Done; committed as `141339c`; CI passes on GitHub |
 | 4. Documentation | Done; committed as `99bd7df` and `220fd4b`; CI passes on GitHub |
-| 5. The astropy branch | In progress |
+| 5. The astropy branch | Done; committed as `e0f318c4d7` on the `bitmask` branch of the astropy fork; the draft PR is next |
 | 6. The APE | Not started |
 
 ## Phase 0: astropy's conventions and dependency floors
@@ -1423,9 +1423,18 @@ All in the astropy branch, uncommitted.
 - **Found upstream, not changed.** `min` or `max` along an axis with
   `propagate_uncertainties=True` raises `AttributeError` when the data have **no** mask
   (`_get_err_at_extremum` reshapes `None`). It is independent of this work; the fix above
-  only covers a `BitMask` mask.
+  only covers a `BitMask` mask. It is reproduced with astropy 8.0.3, so it predates this
+  branch. *To do:* fix it in a separate small astropy PR from upstream `main`, so that it
+  can be backported; this branch's changelog has no entry for it.
+- **Changelog fragments** in `docs/changes/nddata/`, named `XXXXX.*` until the PR has a
+  number: two `feature` entries (`BitMask` and its classes; `NDDataArray`, `CCDData`,
+  `mask_or` and FITS) and four `api` entries (the default `handle_mask`, a mask that is
+  no longer always boolean, the deprecated bitmask functions, and the deprecated flags).
+  The `nduncertainty.py` fix has none: it fixes a failure that only this branch's
+  `BitMask` masks can cause.
 - **Checks:**
-  - `python -m pytest astropy/nddata docs/nddata`: 1962 passed, 6 skipped;
+  - `python -m pytest astropy/nddata docs/nddata`: 1962 passed, 6 skipped (1969 with the
+    `mask_or` tests);
   - `convolution`, `io/fits`, `io/registry`, `modeling`, `table` and `wcs`, the other
     subpackages that import `astropy.nddata`: 10029 passed, 192 skipped, 134 xfailed;
   - `ruff check` and `ruff format --check` are clean on `astropy/nddata` and `docs/nddata`.
@@ -1441,6 +1450,25 @@ PypeIt's license stays: `BitMaskArray` (`pypeit/images/bitmaskarray.py`), which 
 `BitMask` instance, and the exceptions (`pypeit/pkg/exceptions.py`) were PypeIt's own. The
 module docstring, `licenses/README.md`, `README.md`, `AGENTS.md` and `bitmask_vs_nddata.md`
 give both sources.
+
+### The commit
+
+- **astropy's pre-commit hooks** found two things on the first attempt to commit:
+  - codespell rewrote `DELT` and `NAM` in `_prefix_problem`'s keyword stems (`CDELTi`,
+    `TCNAMn`, `iCNAMn`). The words are kept with `# codespell:ignore delt` and
+    `# codespell:ignore nam` on their lines, in this repository's module too, as astropy
+    does elsewhere, rather than in the project-wide `ignore-words-list`;
+  - the changelog fragments need a number in their names, so they stay out of the commit
+    until the draft PR exists, and are then renamed after it.
+- **Committed** as `e0f318c4d7` on the `bitmask` branch, pushed to the fork, and level with
+  upstream `main` (`859c5de848`, nothing newer as of 2026-12-18).
+- **Checks on the commit:** `astropy/nddata` and `docs/nddata`, 1969 passed, 6 skipped;
+  the subpackages that import `astropy.nddata`, 10029 passed, 191 skipped, 134 xfailed;
+  `copy_module.py --check` and `combine_tests.py --check` report both files in step with
+  this repository. Here: `uv run pytest`, 725 passed; ruff clean; the `bitmask_vs_nddata`
+  scripts run; `tox -e py312-test-oldestdeps,codestyle` passes.
+- **Left for later:** the draft PR (the user's step), the changelog fragments renamed with
+  its number, and the separate PR for the `min`/`max` failure with no mask.
 
 ## Deviations from the plan
 
@@ -1499,8 +1527,8 @@ give both sources.
 | D51 | 4 | — | A `flag` of the wrong type raises `BitMaskError` | Done |
 | D52 | Before 5 | — | Selection strings replace `parse`; `all_of`, `odd_of` and nested selectors; `select` and `BitSelector.to_dict` removed | Done |
 | D53 | Before 5 | S8 | `Bit` renamed `BitDef` | Done |
-| D54 | 5 | S2 | An explicit `handle_mask` is done as requested: `bitwise_or` with mixed masks refused, `logical_or` logical for masks of the same class; the default becomes a sentinel that keeps §8's bitwise default | Phase 5 |
-| D55 | 5 | S7 | One combined `test_bitmask.py`, the deprecated code's tests in one block | Phase 5 |
+| D54 | 5 | S2 | An explicit `handle_mask` is done as requested: `bitwise_or` with mixed masks refused, `logical_or` logical for masks of the same class; the default becomes a sentinel that keeps §8's bitwise default | Done; the default is a function (D60) |
+| D55 | 5 | S7 | One combined `test_bitmask.py`, the deprecated code's tests in one block | Done |
 | D56 | 5, 6 | S6 | No downstream issues or drafts in Phase 5; the `specutils` bug reported when the APE is submitted (a Phase 6 step) | Phase 6 |
 | D57 | 5, 6 | S1 | The audit also covers `ccdproc` and `specutils`, for a downstream migration guide; results listed in the APE | Audit done in Phase 5; the APE in Phase 6 |
 | D58 | 5 | 1 | The deprecated interface's doctests: docstrings skipped with `__doctest_skip__`; `docs/nddata/bitmask.rst` marked deprecated, with its warnings ignored | Done |
