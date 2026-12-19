@@ -18,7 +18,7 @@ other path is relative to the top of the repository, where commands are run.
 | 3. Replacing astropy's functions | Done; committed as `141339c`; CI passes on GitHub |
 | 4. Documentation | Done; committed as `99bd7df` and `220fd4b`; CI passes on GitHub |
 | 5. The astropy branch | Done; committed as `e0f318c4d7` on the `bitmask` branch of the astropy fork; the draft PR is next |
-| 6. The APE | Not started |
+| 6. The APE | In progress: first draft in `ape_draft.md` |
 
 ## Phase 0: astropy's conventions and dependency floors
 
@@ -1469,6 +1469,29 @@ give both sources.
   scripts run; `tox -e py312-test-oldestdeps,codestyle` passes.
 - **Left for later:** the draft PR (the user's step), the changelog fragments renamed with
   its number, and the separate PR for the `min`/`max` failure with no mask.
+
+## Phase 6: the APE
+
+Started 2026-12-18. The draft is [`ape_draft.md`](ape_draft.md), in Markdown for now; it
+becomes `APE<n>.rst` in the `astropy-APEs` repository, from its `APEtemplate.rst`.
+
+- **Its structure** follows the template and plan §10: abstract; detailed description (the
+  problem, usage, benefits, the mask as `NDData.mask`, interface choices, open questions,
+  future work); branches and pull requests; implementation; backward compatibility
+  (deprecations, changes in behavior, effects on `ccdproc`, `specutils` and `ndcube`);
+  alternatives; decision rationale.
+- **It describes the design as built**, not plan §8, which predates D30.
+- **The decisions it carries:** undeclared bits (D35) and reserved names (Q-O) as open
+  questions, each with both sides; the Array API noted without a position (S3); the changes in
+  behavior stated beside the open question (S4); the deprecations and their effect on
+  `ccdproc` (S5); the three downstream packages (S6, D56, D57). The alternatives add the
+  boolean-view design that D30 replaced.
+- **Its examples** use `astropy.nddata` and run as a doctest against the astropy branch
+  (`python -m doctest -o ELLIPSIS -o NORMALIZE_WHITESPACE claude/ape_draft.md`, with the
+  branch's environment): all pass, also with `-W error`.
+- **Still open:** the draft pull request's link, the release numbers, the `specutils` report
+  (D56), the astropy-dev post and the survey of users of the deprecated APIs. A comment at the
+  top of the draft lists them.
 
 ## Deviations from the plan
 
