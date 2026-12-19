@@ -1489,6 +1489,25 @@ becomes `APE<n>.rst` in the `astropy-APEs` repository, from its `APEtemplate.rst
 - **Its examples** use `astropy.nddata` and run as a doctest against the astropy branch
   (`python -m doctest -o ELLIPSIS -o NORMALIZE_WHITESPACE claude/ape_draft.md`, with the
   branch's environment): all pass, also with `-W error`.
+- **A documentation page for `BitMask`**, which the branch lacked, is drafted in the astropy
+  branch (uncommitted), adapted from `README.md`: the declaration, raw values, selectors and
+  strings, instances, undeclared bits, FITS headers, `NDData`, methods of your own, and
+  migration from the deprecated functions. At the user's request it replaces the content of
+  `docs/nddata/bitmask.rst` (label `nddata_bitmask`), so the familiar URL shows the current
+  interface, and the old page's content follows at the end, unchanged but for its headings,
+  demoted one level, in a section titled "Deprecated: ..." with a `deprecated` directive
+  (label `bitmask_details`, so existing references still resolve). Its doctests pass, and
+  sphinx-lint and codespell are clean; Sphinx itself is not yet built (the local docs build
+  fails, still to be looked at).
+- **The docs build.** `make html` failed because `docs/api/` held pages generated in April
+  2025, among them `astropy.cosmology.connect`, a module removed upstream since
+  (`822e56dbca`); Sphinx never deletes generated pages, and the theme's edit-link hook
+  failed on the missing module. `make clean`, then `make html`, builds. The branch then gave
+  seven warnings, which Read the Docs (`fail_on_warning`, nitpicky) would treat as errors:
+  `:func:` for `bool` (now `:class:`) and for `numpy.bitwise_or` and `numpy.logical_or`
+  in `mask_or` (now `:data:`, as elsewhere in the module), fixed here and copied over; and
+  a link to `CCDData.write` in `bitmask.rst`, which has no API entry (now a literal). The
+  build now gives only upstream's `astropy.samp` deprecation warning.
 - **Still open:** the draft pull request's link, the release numbers, the `specutils` report
   (D56), the astropy-dev post and the survey of users of the deprecated APIs. A comment at the
   top of the draft lists them.

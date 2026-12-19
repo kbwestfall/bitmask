@@ -377,9 +377,9 @@ The draft pull request contains all of it:
 4. The deprecations, with the existing tests of `flags` and `FlagCollection` ignoring the
    warnings, and new tests for `BitMask` masks through slicing, arithmetic, `np.ma` and a
    FITS round trip.
-5. Documentation: `docs/nddata/ccddata.rst` gains an example of a `BitMask` mask, and
-   `docs/nddata/bitmask.rst` is marked deprecated. A new page for `BitMask`, adapted from the
-   stand-alone package's documentation, is still to be written.
+5. Documentation: `docs/nddata/bitmask.rst` now describes `BitMask` and how to migrate from
+   the deprecated functions, whose documentation stays at the end of the page, in a section
+   marked deprecated; `docs/nddata/ccddata.rst` gains an example of a `BitMask` mask.
 
 Removing the deprecated interface, after the deprecation period, is a separate pull request.
 
