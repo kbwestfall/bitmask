@@ -1508,6 +1508,13 @@ becomes `APE<n>.rst` in the `astropy-APEs` repository, from its `APEtemplate.rst
   in `mask_or` (now `:data:`, as elsewhere in the module), fixed here and copied over; and
   a link to `CCDData.write` in `bitmask.rst`, which has no API entry (now a literal). The
   build now gives only upstream's `astropy.samp` deprecation warning.
+- **Review pass** (2026-12-18). The downstream section is now self-contained, with the
+  changes each package would need, rather than a link to
+  `bitmask_to_astropy_downstream.md` (the user's choice). Corrected: arithmetic belongs to
+  the mixin, not the base `NDData`; indexing with an index array copies; `flagged()` does
+  test retired bits, so only undeclared bits differ from the boolean conversion; the
+  `specutils` integer-mask bug selects the wrong pixels, not only raises. Added that the
+  author implements and maintains the proposal (APE 1).
 - **Still open:** the draft pull request's link, the release numbers, the `specutils` report
   (D56), the astropy-dev post and the survey of users of the deprecated APIs. A comment at the
   top of the draft lists them.
