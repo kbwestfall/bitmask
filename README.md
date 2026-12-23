@@ -147,9 +147,10 @@ array.
 
 ### Selecting bits
 
-`flag` takes a name, a list of names, or a `BitSelector`. Reading a bit
-attribute on the class gives a selector, and the class's methods combine
-selectors:
+`flag` takes a name, a list of names, or a `BitSelector`; `flagged` and
+`consolidate` also take a selection string (see
+[Selection strings](#selection-strings)). Reading a bit attribute on the class
+gives a selector, and the class's methods combine selectors:
 
 ```python
 >>> B = PixelBitMask
@@ -226,9 +227,32 @@ it rejects directly; a larger nested selection is accepted unchecked.
 
 #### Selection strings
 
-`parse` builds a selector from a string, for example from a configuration
-file, and `str(selector)` gives a string that `parse` reads back into an equal
-selector:
+`flagged`, and `consolidate` for its selection, read a string given as `flag`
+as a selection string. A single name is still just that bit:
+
+```python
+>>> B.flagged(value, flag='SATURATED &! NODATA')
+array([False,  True,  True,  True])
+>>> B.flagged(value, flag='* - SATURATED')
+array([ True, False, False, False])
+
+```
+
+The methods that change or unpack bits, `turn_on`, `turn_off`, `toggle`,
+`unpack` and the bit `consolidate` sets, take a name or a list of names. A
+selection string says which elements to test, not which bits to change, so
+they refuse one:
+
+```python
+>>> B.turn_on(value, 'SATURATED | COSMICRAY')
+Traceback (most recent call last):
+    ...
+bitmask.bitmask.BitMaskError: 'SATURATED | COSMICRAY' is a selection string, which says which elements to test.  Give the bits to change or unpack as a bit name or a list of names, such as ['SATURATED', 'COSMICRAY'].
+
+```
+
+`parse` builds the selector a string describes, and `str(selector)` gives a
+string that `parse` reads back into an equal selector:
 
 ```python
 >>> B.parse('(SATURATED | COSMICRAY) &! NODATA')
@@ -828,7 +852,7 @@ False
 >>> B.flagged([9, 10, 73, 217], flag=B.any_of().without(B.CR, B.RAINY, B.DEAD))
 array([False,  True, False,  True])
 >>> B.flagged([9, 10, 73, 217],
-...           flag=B.parse('* - (CR | RAINY | DEAD)')).astype(np.uint8)
+...           flag='* - (CR | RAINY | DEAD)').astype(np.uint8)
 array([0, 1, 0, 1], dtype=uint8)
 
 ```
@@ -872,9 +896,9 @@ array([False,  True, False,  True])
 | An existing map | `BitMask.from_flag_name_map(ImageDQ)`; back with `ImageBitMask.to_flag_name_map()` |
 | `bitfield_to_boolean_mask(dq)`, `ignore_flags=0` | `ImageBitMask.flagged(dq)` |
 | `ignore_flags=24`, `[8, 16]`, `'8,16'`, `'8+16'` or `'8\|16'` | `flag=B.any_of().without(B.from_value(24))` |
-| `ignore_flags='SATURATED,BLEED'`, `flag_name_map=ImageDQ` | `flag=B.any_of().without(B.SATURATED, B.BLEED)`, or `flag=B.parse('* - (SATURATED \| BLEED)')` |
+| `ignore_flags='SATURATED,BLEED'`, `flag_name_map=ImageDQ` | `flag='* - (SATURATED \| BLEED)'`, or `flag=B.any_of().without(B.SATURATED, B.BLEED)` |
 | `ignore_flags=[8, 16], flip_bits=True`, `'~(8+16)'` | `flag=B.from_value(24)` |
-| `ignore_flags='~(SATURATED+BLEED)'` | `flag=B.SATURATED \| B.BLEED`, or `flag=B.parse('SATURATED \| BLEED')` |
+| `ignore_flags='~(SATURATED+BLEED)'` | `flag='SATURATED \| BLEED'`, or `flag=B.SATURATED \| B.BLEED` |
 | `good_mask_value=True` | `invert=True` |
 | `dtype=np.uint8` | `.astype(np.uint8)` on the result |
 | `ignore_flags=None`, `'None'`, `'INDEF'`, `'~0'` | `np.zeros(np.shape(dq), dtype=bool)` (nothing is flagged) |

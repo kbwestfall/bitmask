@@ -126,3 +126,6 @@ All notable changes to `bitmask` are recorded here. Versions are git tags; see
   forms are no longer methods of `BitMaskMeta`. `select` is keyword-only.
 - Added `mask_or`, which combines two masks, keeping the bits of two masks of
   the same class; it can be the `handle_mask` of `NDData` arithmetic.
+- `flagged` and `consolidate` accept a selection string as `flag`. `turn_on`,
+  `turn_off`, `toggle`, `unpack` and the bit `consolidate` sets refuse one, and
+  a list of bits refuses a selection string as an item.

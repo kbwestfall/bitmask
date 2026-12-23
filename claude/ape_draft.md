@@ -33,8 +33,8 @@ interpreter and the array of bit values.  The new code provides a base class
 called `BitMask`, and subclasses are used to provide the metadata for each
 unique bit set.  A `BitMask` subclass tests, sets, and selects bits by name, and
 it can be serialized into a FITS header so that stored masks can be checked
-against the python implementation when it is parsed. An instance of the class
-hold an integer array and can be the `mask` of an `NDData` object.  This allows
+against the Python implementation when it is parsed. An instance of the class
+holds an integer array and can be the `mask` of an `NDData` object.  This allows
 the reason each pixel is masked to survive slicing, arithmetic, and a round trip
 through a FITS file.
 
@@ -51,7 +51,7 @@ required by APE 2.
 
 It is extremely useful to track *why* a pixel is flagged during data reduction
 and analysis pipelines using bitmasks, and this approach has been common
-practice for large surveys for some time (e.g., SDSS, DESI, etc).  Ultimately,
+practice for large surveys for some time (e.g., SDSS, DESI, etc.).  Ultimately,
 these bitmasks enable science-focused end-users to define appropriate
 data-quality selection criteria needed to meet their science goals.
 
@@ -103,7 +103,9 @@ arrays, beside the mask. Arithmetic, slicing and the rest of `NDData` ignore it,
 
 ### Usage
 
-Data reduction and analysis code that uses `BitMask` to generate and store bitmasks would define their own subclasses.  These subclasses could then either be imported by an end users or re-implemented.
+Data reduction and analysis code that uses `BitMask` to generate and store
+bitmasks would define their own subclasses.  These subclasses could then either
+be imported by an end user or re-implemented in their own code.
 
 **Declaring a mask.** A subclass (e.g., `PixelBitMask`) declares each bit
 (using `BitDef`) with its name, its position, and a description:
@@ -140,7 +142,8 @@ its position, still counts when reading, and can no longer be set.
 it as a `Table`.  The latter is useful for automating documentation of the bits
 (as done in PypeIt).
 
-**Working on raw values.** The class itself can be used to parse values provided directly.  For example:
+**Working on raw values.** The class itself can be used to parse values provided
+directly.  For example:
 
 ```python
 >>> value = np.zeros(4, dtype=PixelBitMask.minimum_dtype())
@@ -155,57 +158,112 @@ array([ True, False, False, False])
 
 ```
 
-**Selecting bits.** A bit attribute of the class is a `BitSelector`, and selectors combine:
+Bits are set, cleared and toggled by name, one bit or a list of them
+(`turn_on(value, ["SATURATED", "COSMICRAY"])`).
+
+**Selecting bits with strings.** Which elements to select is written as a
+selection string: a logical expression over bit names. Any method that tests
+elements takes one as its `flag`, and the same string can be kept in a
+configuration file or typed at a prompt:
 
 ```python
 >>> B = PixelBitMask
->>> B.SATURATED | B.COSMICRAY
-<PixelBitMask.SATURATED|COSMICRAY: 0b110>
->>> B.flagged(value, flag=B.any_of(B.SATURATED).none_of(B.NODATA))
-array([False,  True,  True,  True])
+>>> values = np.array([0, 1, 2, 3, 8, 10], dtype=np.uint8)
+>>> [B.flagged_bits(v) for v in values]
+[[], ['NODATA'], ['SATURATED'], ['NODATA', 'SATURATED'], ['COSMICRAY'], ['SATURATED', 'COSMICRAY']]
+>>> B.flagged(values, flag="SATURATED | COSMICRAY")
+array([False, False,  True,  True,  True,  True])
+>>> B.flagged(values, flag="SATURATED & COSMICRAY")
+array([False, False, False, False, False,  True])
+>>> B.flagged(values, flag="(SATURATED | COSMICRAY) &! NODATA")
+array([False, False,  True, False,  True,  True])
+>>> B.flagged(values, flag="* - NODATA")
+array([False, False,  True,  True,  True,  True])
 
 ```
 
-The same selections can be written as strings, for example in a configuration file, and
-`str(selector)` writes a string that reads back into an equal selector:
+| String | Selects elements where |
+|---|---|
+| `A` | bit `A` is set |
+| `*` | any declared bit is set |
+| `A \| B` | at least one term is true |
+| `A & B` | every term is true |
+| `A ^ B` | an odd number of terms is true: for two, exactly one |
+| `S &! T` | `S` is met, and no term of `T` is true |
+| `S - T` | `S` is met, with the bits of `T` no longer tested |
+| `(...)` | the expression inside is one term |
+
+A term is a bit name or a parenthesized expression, so selections nest:
+`"NODATA | (SATURATED & COSMICRAY)"`. The syntax is deliberately strict, and
+each rule turns a likely mistake into an error at the line that makes it:
+
+- **No operator precedence.** An operator may repeat (`"A | B | C"`), but two
+  different operators cannot be mixed without parentheses, since `"A | B & C"`
+  reads differently to different readers.
+- **Names, not values.** Integers are refused: bits are referred to by name.
+- **A selection must be able to select something.** `"SATURATED &! SATURATED"`,
+  which no element can match, raises, as does a bit name the class does not
+  declare.
+
+A selection string says which *elements* to test, so it is accepted where
+elements are tested (`flagged` and the selection given to `consolidate`).
+Methods that change bits (`turn_on`, `turn_off`, `toggle`) and `unpack` take a
+bit name or a list of names.
+
+**The same selections in Python.** The goal of the string-based selection
+approach is to provide a clear and readable interface for users.  However, under
+the hood, these strings are parsed into a Python structure that can instead be
+used directly, called a `BitSelector`.  Its methods are `any_of` (`|`, and `*`
+with no arguments), `all_of` (`&`), `odd_of` (`^`), `none_of` (`&!`) and
+`without` (`-`); and each bit attribute of the class, such as `B.SATURATED`, is
+a selector for that bit. A selector can be given wherever a string can.  The
+`parse` method returns the selector a string describes, and `str(selector)`
+gives back a string that parses to an equal selector:
 
 ```python
->>> B.parse("(SATURATED | COSMICRAY) &! NODATA")
-<PixelBitMask.SATURATED|COSMICRAY: 0b110, none of NODATA: 0b1>
->>> B.parse("SATURATED & COSMICRAY") == B.all_of(B.SATURATED, B.COSMICRAY)
+>>> selector = B.parse("(SATURATED | COSMICRAY) &! NODATA")
+>>> selector
+<PixelBitMask.SATURATED|COSMICRAY: 0b1010, none of NODATA: 0b1>
+>>> selector == B.any_of(B.SATURATED, B.COSMICRAY).none_of(B.NODATA)
 True
+>>> str(B.any_of(B.all_of(B.SATURATED, B.COSMICRAY), B.NODATA))
+'NODATA | (SATURATED & COSMICRAY)'
 
 ```
 
-**A mask instance.** An instance holds an integer array, `mask.array`, and reads and sets
-bits by name:
+**A mask instance.** An instance holds an integer array, `mask.array`, and reads
+and sets bits by name:
 
 ```python
 >>> mask = PixelBitMask(shape=(2, 3))
 >>> mask.COSMICRAY[0, 0] = True
 >>> mask.turn_on("SATURATED", select=(1, 2))
 >>> mask.array
-array([[4, 0, 0],
+array([[8, 0, 0],
        [0, 0, 2]], dtype=uint8)
 >>> mask
 PixelBitMask(shape=(2, 3), dtype=uint8; 2 of 6 flagged; SATURATED: 1, COSMICRAY: 1)
+>>> mask.flagged(flag="COSMICRAY &! NODATA")
+array([[ True, False, False],
+       [False, False, False]])
 >>> data = np.arange(6.0).reshape(2, 3)
 >>> data[mask.flagged()]
 array([0., 5.])
 
 ```
 
-**In `NDData` and `CCDData`.** An instance is kept as the mask, through slicing and
-arithmetic, and `CCDData` writes it to FITS with its definitions and reads it back:
+**In `NDData` and `CCDData`.** An instance is kept as the mask, through slicing
+and arithmetic, and `CCDData` writes it to FITS with its definitions and reads
+it back:
 
 ```python
 >>> from astropy.nddata import CCDData
 >>> ccd = CCDData(data, unit="adu", mask=mask)
->>> other = PixelBitMask(np.array([[1, 0, 0], [0, 0, 4]], dtype=np.uint8))
+>>> other = PixelBitMask(np.array([[1, 0, 0], [0, 0, 8]], dtype=np.uint8))
 >>> total = ccd.add(CCDData(data, unit="adu", mask=other))
 >>> total.mask.array
-array([[5, 0, 0],
-       [0, 0, 6]], dtype=uint8)
+array([[ 9,  0,  0],
+       [ 0,  0, 10]], dtype=uint8)
 >>> total[1:].mask
 PixelBitMask(shape=(1, 3), dtype=uint8; 1 of 3 flagged; SATURATED: 1, COSMICRAY: 1)
 >>> total.write("image.fits", overwrite=True)
@@ -215,48 +273,62 @@ True
 
 ```
 
-The mask extension's header holds one card per bit, plus a fingerprint of the names and
-descriptions:
+The mask extension's header holds one card per bit, plus a fingerprint of the
+names and descriptions:
 
 ```python
 >>> PixelBitMask.to_header()
 PIXBIT00= 'NODATA  '           / Pixel has no data
 PIXBIT01= 'SATURATED'          / Pixel is saturated
-PIXBIT02= 'COSMICRAY'          / Pixel is affected by a cosmic ray
+PIXBIT03= 'COSMICRAY'          / Pixel is affected by a cosmic ray
 PIXBITH = '63aad72ed2471d4d'   / Fingerprint of the bit definitions
 
 ```
 
-`CCDData.read` checks the cards against the class given as `mask_bitmask`, and raises
-`BitMaskError` if a bit was inserted, removed or renamed since the file was written, or if
-the file records no definitions. A changed description with unchanged names issues a
-`BitMaskWarning`. Without `mask_bitmask`, the mask is read as booleans, as it is today.
+`CCDData.read` checks the cards against the class given as `mask_bitmask`, and
+raises `BitMaskError` if a bit was inserted, removed, or renamed since the file
+was written, or if the file records no definitions. A changed description with
+unchanged names issues a `BitMaskWarning`. Without `mask_bitmask`, the mask is
+read as booleans, as it is today.
 
 ### Benefits
 
-- **The meaning of a mask travels with it.** A mask instance knows its class, so its bits
-  can be read by name wherever it goes, and the class's definitions are written to, and
-  checked against, every file it is stored in.
-- **Mistakes fail at the line that makes them.** Undeclared names, bits that do not fit the
-  integer type, casts that would lose bits, selections that can select nothing, and mixing
-  masks of different definitions all raise, where raw integer code would continue with wrong
-  values (see [Interface choices](#interface-choices)).
-- **Writing as well as reading.** Bits are set, cleared, toggled and consolidated by name, on
-  the whole array or on a selection of elements.
-- **One mask instead of a mask and flags.** The reasons for masking are in the mask itself,
-  so `flags` and `FlagCollection` are no longer needed.
+- **The meaning of a mask travels with it.** A mask instance knows its class, so
+  its bits can be read by name wherever it goes, and the class's definitions are
+  written to, and checked against, every file it is stored in.
+
+- **Mistakes fail at the line that makes them.** Undeclared names, bits that do
+  not fit the integer type, casts that would lose bits, selections that can
+  select nothing, and mixing masks of different definitions all raise, where raw
+  integer code would continue with wrong values
+  (see [Interface choices](#interface-choices)).
+
+- **Selections are readable strings.** One small syntax over bit names covers
+  every selection, from `"SATURATED"` to `"(SATURATED | COSMICRAY) &! NODATA"`.
+  The string reads as what it selects, can be kept in a configuration file, and
+  is checked against the class when it is used.
+
+- **Writing as well as reading.** Bits are set, cleared, toggled and
+  consolidated by name, on the whole array or on a selection of elements.
+
+- **One mask instead of a mask and flags.** The reasons for masking are in the
+  mask itself, so `flags` and `FlagCollection` are no longer needed.
+
 - **Speed.** Selecting any number of bits takes one pass over the array, as
-  `bitfield_to_boolean_mask` does. On a 4096 × 4096 `uint8` mask, on one machine, `flagged`
-  and `bitfield_to_boolean_mask` take the same time, about 5 ms, for every selection compared.
-- **A stand-alone package meanwhile.** The [`bitmask`](https://github.com/kbwestfall/bitmask)
-  package works with current astropy releases, and its documentation includes a guide to
-  migrating from `astropy.nddata.bitmask`, with every example of the current documentation
+  `bitfield_to_boolean_mask` does. On a 4096 × 4096 `uint8` mask, on one
+  machine, `flagged` and `bitfield_to_boolean_mask` take the same time, about 5
+  ms, for every selection compared.
+
+- **A stand-alone package meanwhile.** The
+  [`bitmask`](https://github.com/kbwestfall/bitmask) package works with current
+  astropy releases, and its documentation includes a guide to migrating from
+  `astropy.nddata.bitmask`, with every example of the current documentation
   rewritten.
 
 ### A mask instance as `NDData.mask`
 
-To `numpy`, a mask instance is its integer array, except where that would be ambiguous or
-would lose the bits:
+To `numpy`, a mask instance is its integer array, except where that would be
+ambiguous or would lose the bits:
 
 | Expression | Result |
 |---|---|
@@ -307,17 +379,22 @@ These choices are deliberate, and each prevents a mistake that is easy to make w
 integer masks:
 
 - **Bits are named, never compared by value.** A value equals a bit's value only when no
-  other bit is set, so `value == SATURATED` misses every element with a second flag. A
-  selector is therefore not an integer, and comparing one with values raises.
-- **Not testing a bit differs from rejecting the elements that have it.** `without` removes a
-  bit from those tested; `none_of` rejects every element that has it, whatever else is set.
+  other bit is set, so `value == SATURATED` misses every element with a second flag. So
+  `B.SATURATED` is a selector, not an integer, and comparing it with values raises.
+- **Not testing a bit differs from rejecting the elements that have it.** `"* - COSMICRAY"`
+  removes `COSMICRAY` from the bits tested, so an element with `COSMICRAY` and another bit is
+  still selected for the other; `"* &! COSMICRAY"` rejects every element that has
+  `COSMICRAY`, whatever else is set.
+- **Strings with logic select elements; bits are changed by name.** A selection string says
+  which elements to test, so it is accepted where elements are tested. `turn_on`, `turn_off`
+  and `toggle` take a bit name or a list of names, so that `"SATURATED & COSMICRAY"`, which
+  has no meaning as bits to set, cannot be given to them.
 - **`flagged(flag, invert=True)` is not `~mask`.** The first is where the selection is not
   met; the second is a new mask with each declared bit flipped.
-- **A selection that selects nothing is an error**, in strings and methods alike, since it is
-  almost never what was meant.
-- **Selection strings have no operator precedence.** `"A | B & C"` reads differently to
-  different readers, so it is refused and parentheses are required. `~` is not used in
-  strings, since astropy's current syntax gives it a different meaning from Python's.
+- **Selection strings are strict.** They have no operator precedence, since `"A | B & C"`
+  reads differently to different readers; they refuse integers, since bits are named; and a
+  selection that selects nothing is an error, since it is almost never what was meant. `~` is
+  not used, since astropy's current syntax gives it a different meaning from Python's.
 - **Retired bits are read but never written.** Older files may have them set, so they count
   when testing, but they cannot be set.
 
@@ -328,13 +405,14 @@ its position: a reserved gap, or a bit beyond the last. At present a mask instan
 once, when it is given values with undeclared bits; `flagged()` and the other methods test
 only declared bits; and a conversion to booleans, which is what `np.ma.array` and code
 written for boolean masks use, is `True` wherever *any* bit is set. So the same values give
-different answers depending on how they are read:
+different answers depending on how they are read; here the second value sets only bit 2, which
+`PixelBitMask` reserves:
 
 ```python
 >>> import warnings
 >>> with warnings.catch_warnings():
 ...     warnings.simplefilter("ignore")
-...     stray = PixelBitMask(np.array([1, 8, 0], dtype=np.uint8))
+...     stray = PixelBitMask(np.array([1, 4, 0], dtype=np.uint8))
 ...
 >>> stray.flagged()
 array([ True, False, False])
@@ -345,7 +423,7 @@ array([ True,  True, False])
 
 *For ignoring undeclared bits*, as `flagged()` does:
 - The class is the definition of the mask. A bit it does not name has no meaning to select
-  on, and "any bit" in a selector means any declared bit.
+  on, and `*` in a selection string means any declared bit.
 - A position may be reserved because other software, or a later version of the definition,
   uses it. Data written under a newer definition, read with an older class, should not
   suddenly have every such element flagged.
@@ -430,7 +508,7 @@ year later, as APE 2 requires:
 | Deprecated | Replacement |
 |---|---|
 | `bitfield_to_boolean_mask` | `BitMask.flagged` |
-| `interpret_bit_flags` | `BitMask.parse`, or a `BitSelector` |
+| `interpret_bit_flags` | A selection string, given as `flag`; `BitMask.parse` returns the `BitSelector` it describes |
 | `BitFlagNameMap` (defining a subclass, or adding to one with `+`) and `extend_bit_flag_map` | A `BitMask` subclass; `BitMask.from_flag_name_map` and `BitMask.to_flag_name_map` convert between the two |
 | `NDDataArray(flags=...)`, `CCDData(flags=...)`, reading or setting `.flags` | A `BitMask` instance as the mask |
 | `FlagCollection` | A `BitMask` instance as the mask |

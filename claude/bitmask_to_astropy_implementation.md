@@ -1515,6 +1515,14 @@ becomes `APE<n>.rst` in the `astropy-APEs` repository, from its `APEtemplate.rst
   test retired bits, so only undeclared bits differ from the boolean conversion; the
   `specutils` integer-mask bug selects the wrong pixels, not only raises. Added that the
   author implements and maintains the proposal (APE 1).
+- **Selection strings as `flag`** (2026-12-23). At the user's request the examples now lead
+  with selection strings, and the code accepts them directly (D62): `flagged`, and
+  `consolidate` for its selection, read a `flag` string that is not a single word with
+  `parse`; `turn_on`, `turn_off`, `toggle`, `unpack` and the bit `consolidate` sets refuse
+  one, suggesting the list of names to give; a list of bits refuses a selection string as an
+  item. A single word is still a name, so an unknown one is still reported as unrecognized.
+  Copied to the astropy branch; both test suites pass, and the draft's doctest passes as
+  written.
 - **Still open:** the draft pull request's link, the release numbers, the `specutils` report
   (D56), the astropy-dev post and the survey of users of the deprecated APIs. A comment at the
   top of the draft lists them.
@@ -1584,3 +1592,4 @@ becomes `APE<n>.rst` in the `astropy-APEs` repository, from its `APEtemplate.rst
 | D59 | 5 | — | `BitMask` attributed to the MaNGA DAP's `mangadap/util/bitmask.py`, whose license joins PypeIt's | Done |
 | D60 | 5 | 2 | The default `handle_mask` is a public function, `mask_or` in `bitmask.py` (first `combine_masks` in `ndarithmetic.py`), rather than a sentinel | Done |
 | D61 | 5 | 2 | `docs/nddata/ccddata.rst` gets a `BitMask` example and a deprecation note on flags | Done |
+| D62 | 6 | — | `flagged` and `consolidate` accept a selection string as `flag`; the methods that change or unpack bits refuse one | Done |
