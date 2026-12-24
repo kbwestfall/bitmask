@@ -2,9 +2,10 @@
 
 Named bit flags for integer masks. A subclass of `BitMask` declares what each
 bit means; the class interprets raw integer arrays, and an instance holds one,
-so that flags can be read and set by name. The bit operators work on the bits
-and keep the class; everywhere else, `numpy` treats an instance as its integer
-array. The bit definitions can be recorded in a FITS header and checked when a
+so that flags can be read and set by name, and elements selected with readable
+strings such as `'(SATURATED | COSMICRAY) &! NODATA'`. The bit operators work
+on the bits and keep the class; everywhere else, `numpy` treats an instance as
+its integer array. The bit definitions can be recorded in a FITS header and checked when a
 mask is read back, so that a stored mask is never reinterpreted under
 different definitions.
 
@@ -134,11 +135,11 @@ array([False,  True])
 
 | Method | What it does |
 |---|---|
-| `turn_on(array, flag)`, `turn_off(array, flag)`, `toggle(array, flag)` | Set, clear or invert one bit or several. |
-| `flagged(array, flag=None, invert=False)` | True where the selection is met (for a list of bits, where any of them is set), or where it isn't with `invert=True`. With no `flag`, tests every declared bit. |
+| `turn_on(array, flag)`, `turn_off(array, flag)`, `toggle(array, flag)` | Set, clear or invert one bit or several, given by name or as a list of names. |
+| `flagged(array, flag=None, invert=False)` | True where the selection is met, or where it isn't with `invert=True`. `flag` is a bit name or a selection string (see [Selecting bits](#selecting-bits)); with no `flag`, tests every declared bit. |
 | `flagged_bits(value)` | The names of the bits set in a single value. |
 | `unpack(array, flag=None)` | One boolean array per bit. |
-| `consolidate(array, flag, consolidated_flag)` | Set one bit wherever the selection `flag` is met. |
+| `consolidate(array, flag, consolidated_flag)` | Set the bit `consolidated_flag` wherever the selection `flag` is met. |
 | `undeclared(array)` | True where a bit is set that the class doesn't declare. |
 
 Naming a bit that isn't declared raises `BitMaskError`, and so does using a
@@ -147,155 +148,180 @@ array.
 
 ### Selecting bits
 
-`flag` takes a name, a list of names, or a `BitSelector`; `flagged` and
-`consolidate` also take a selection string (see
-[Selection strings](#selection-strings)). Reading a bit attribute on the class
-gives a selector, and the class's methods combine selectors:
+Which elements to select is written as a selection string: a logical
+expression over bit names. `flagged` takes one as its `flag`, and so does
+`consolidate` for the selection it tests, and the same string can be kept in a
+configuration file or typed at a prompt:
 
 ```python
 >>> B = PixelBitMask
->>> B.SATURATED
-<PixelBitMask.SATURATED: 0b10>
->>> B.SATURATED | B.COSMICRAY
-<PixelBitMask.SATURATED|COSMICRAY: 0b110>
->>> B.any_of().without(B.NODATA)
-<PixelBitMask.SATURATED|COSMICRAY: 0b110>
->>> B.any_of(B.SATURATED).none_of(B.NODATA)
-<PixelBitMask.SATURATED: 0b10, none of NODATA: 0b1>
->>> B.all_of(B.SATURATED, B.COSMICRAY)
-<PixelBitMask: SATURATED & COSMICRAY>
->>> B.flagged(value, flag=B.any_of(B.SATURATED).none_of(B.NODATA))
-array([False,  True,  True,  True])
+>>> values = np.array([0, 1, 2, 3, 4, 6], dtype=np.uint8)
+>>> [B.flagged_bits(v) for v in values]
+[[], ['NODATA'], ['SATURATED'], ['NODATA', 'SATURATED'], ['COSMICRAY'], ['SATURATED', 'COSMICRAY']]
+>>> B.flagged(values, flag='SATURATED | COSMICRAY')
+array([False, False,  True,  True,  True,  True])
+>>> B.flagged(values, flag='SATURATED & COSMICRAY')
+array([False, False, False, False, False,  True])
+>>> B.flagged(values, flag='(SATURATED | COSMICRAY) &! NODATA')
+array([False, False,  True, False,  True,  True])
+>>> B.flagged(values, flag='* - NODATA')
+array([False, False,  True,  True,  True,  True])
 
 ```
 
-Each method means the same wherever it appears, and each has an operator in
-the selection strings described below:
+| String | Selects elements where |
+|---|---|
+| `A` | bit `A` is set |
+| `*` | any declared bit is set, retired ones included |
+| `A \| B` | at least one term is true |
+| `A & B` | every term is true |
+| `A ^ B` | an odd number of terms is true: for two, exactly one |
+| `S &! T` | `S` is met, and no term of `T` is true |
+| `S - T` | `S` is met, with the bits of `T` no longer tested |
+| `(...)` | the expression inside is one term |
 
-| Method | String | Selects elements where |
-|---|---|---|
-| `any_of(...)` | `A \| B` | at least one term is true; with no arguments, any declared bit is set (`*`) |
-| `all_of(...)` | `A & B` | every term is true |
-| `odd_of(...)` | `A ^ B` | an odd number of terms is true: for two, exactly one |
-| `selector.none_of(...)` | `A &! B` | the selection is met, and none of these terms is true |
-| `selector.without(...)` | `S - T` | the selection is met, with these bits no longer tested |
+A term is a bit name, `*` or a parenthesized expression, so selections nest:
+`'NODATA | (SATURATED & COSMICRAY)'`. A single name is just that bit, as in
+`flag='NODATA'` above. `^` is named for what it does with three or more terms:
+like the bitwise `^`, it selects elements where an odd number of the terms is
+true, not exactly one.
 
-A term is a bit name, a selector, or a list of them. A selector given as a
-term is one term, a sub-expression, so selections nest:
-
-```python
->>> B.any_of(B.all_of(B.SATURATED, B.COSMICRAY), B.NODATA)
-<PixelBitMask: NODATA | (SATURATED & COSMICRAY)>
-
-```
-
-`all_of` and `odd_of` need at least two different terms. `odd_of` is named
-for what it does with three or more: like the bitwise `^`, it selects elements
-where an odd number of the terms is true, not exactly one.
-
-The `BitSelector` constructor builds the same selectors, with one of `any_of`,
-`all_of` or `odd_of`, and optionally `none_of`:
-
-```python
->>> from bitmask import BitSelector
->>> BitSelector(B, all_of=["SATURATED", "COSMICRAY"], none_of="NODATA")
-<PixelBitMask: (SATURATED & COSMICRAY) &! NODATA>
-
-```
-
-**`without` is not `none_of`.** `without` removes bits from those tested, so an
-element with that bit and another is still selected for the other; it works
-only on a set of bit names. `none_of` rejects every element where one of its
-terms is true, whatever else is set (see
-[Interface choices](#interface-choices)).
-
-**A selection must be able to select something.** One that can't, such as a
-bit rejected by its own `none_of`, or `without` removing every bit tested,
-raises `BitMaskError`, since it is almost certainly a mistake. So does any
-part of a nested selection that can't:
-
-```python
->>> B.SATURATED.none_of(B.SATURATED)
-Traceback (most recent call last):
-    ...
-bitmask.bitmask.BitMaskError: SATURATED &! SATURATED selects nothing: no element can match it.
-
-```
-
-The check is exact when a selection refers to at most 16 bits, apart from bits
-it rejects directly; a larger nested selection is accepted unchecked.
-
-#### Selection strings
-
-`flagged`, and `consolidate` for its selection, read a string given as `flag`
-as a selection string. A single name is still just that bit:
-
-```python
->>> B.flagged(value, flag='SATURATED &! NODATA')
-array([False,  True,  True,  True])
->>> B.flagged(value, flag='* - SATURATED')
-array([ True, False, False, False])
-
-```
-
-The methods that change or unpack bits, `turn_on`, `turn_off`, `toggle`,
-`unpack` and the bit `consolidate` sets, take a name or a list of names. A
-selection string says which elements to test, not which bits to change, so
-they refuse one:
-
-```python
->>> B.turn_on(value, 'SATURATED | COSMICRAY')
-Traceback (most recent call last):
-    ...
-bitmask.bitmask.BitMaskError: 'SATURATED | COSMICRAY' is a selection string, which says which elements to test.  Give the bits to change or unpack as a bit name or a list of names, such as ['SATURATED', 'COSMICRAY'].
-
-```
-
-`parse` builds the selector a string describes, and `str(selector)` gives a
-string that `parse` reads back into an equal selector:
-
-```python
->>> B.parse('(SATURATED | COSMICRAY) &! NODATA')
-<PixelBitMask.SATURATED|COSMICRAY: 0b110, none of NODATA: 0b1>
->>> B.parse('SATURATED & COSMICRAY') == B.all_of(B.SATURATED, B.COSMICRAY)
-True
->>> B.parse('* - NODATA') == B.any_of().without(B.NODATA)
-True
->>> str(B.any_of(B.all_of(B.SATURATED, B.COSMICRAY), B.NODATA))
-'NODATA | (SATURATED & COSMICRAY)'
-
-```
-
-The syntax, with the operators in the table above:
+The syntax is deliberately strict, and each rule turns a likely mistake into
+an error at the line that makes it:
 
 - **No precedence.** An operator may repeat (`'A | B | C'`, `'* - A - B'`), but
   two different operators can't be mixed without parentheses, so that every
   string reads the same way to everyone:
 
   ```python
-  >>> B.parse('SATURATED | COSMICRAY & NODATA')
+  >>> B.flagged(values, flag='SATURATED | COSMICRAY & NODATA')
   Traceback (most recent call last):
       ...
   bitmask.bitmask.BitMaskError: Cannot parse 'SATURATED | COSMICRAY & NODATA': '|' and '&' are mixed without parentheses.  Add parentheses to say which applies first.
 
   ```
 
+- **Only names.** Names are case-sensitive, and retired bits can be named.
+  Integers, `~`, `,` and `+` raise `BitMaskError`, with a hint; `&!` is a
+  single token, with no space inside it. A raw integer selection comes
+  through `B.from_value(n)`.
+- **A selection must be able to select something.** One that can't, such as
+  `'SATURATED &! SATURATED'`, or `-` removing every bit tested, raises
+  `BitMaskError`, since it is almost certainly a mistake. So does any part of
+  a nested selection that can't, and a name the class doesn't declare:
+
+  ```python
+  >>> B.flagged(values, flag='SATURATED &! SATURATED')
+  Traceback (most recent call last):
+      ...
+  bitmask.bitmask.BitMaskError: Cannot parse 'SATURATED &! SATURATED': SATURATED &! SATURATED selects nothing: no element can match it.
+
+  ```
+
+  The check is exact when a selection refers to at most 16 bits, apart from
+  bits it rejects directly; a larger nested selection is accepted unchecked.
 - **`-` works on sets of bit names**: `*`, a name, or names joined by `|`.
 - **`*` is every bit the class declares**, retired ones included. It follows
-  the class, so a string with `*` selects more once bits are added; `str()`
-  spells the names out, so a recorded selection doesn't change.
-- **Names are case-sensitive.** Retired bits can be named.
-- **Only names.** Integers, `~`, `,` and `+` raise `BitMaskError`, with a hint;
-  `&!` is a single token, with no space inside it. A raw integer selection
-  comes through `B.from_value(n)`.
+  the class, so a string with `*` selects more once bits are added; `str()` of
+  a selector spells the names out, so a recorded selection doesn't change.
 - **Quote every selection string** where it is written. `*`, `&`, `|` and `!`
   are special in YAML (an alias, an anchor, a block scalar and a tag) and in
   shells:
 
   ```yaml
   mask:
-    reject: "(* - USER) &! COSMICRAY"
+    reject: "(* - SATURATED) &! COSMICRAY"
   ```
+
+**`-` is not `&!`.** `'* - COSMICRAY'` removes `COSMICRAY` from the bits
+tested, so an element with `COSMICRAY` and another bit is still selected for
+the other; `'* &! COSMICRAY'` rejects every element that has `COSMICRAY`,
+whatever else is set (see [Interface choices](#interface-choices)):
+
+```python
+>>> both = np.array([2, 4, 6], dtype=np.uint8)
+>>> B.flagged(both, flag='* - COSMICRAY')
+array([ True, False,  True])
+>>> B.flagged(both, flag='* &! COSMICRAY')
+array([ True, False, False])
+
+```
+
+**Strings select elements; bits are changed by name.** A selection string says
+which elements to test, so it's accepted only where elements are tested. The
+methods that change or unpack bits, `turn_on`, `turn_off`, `toggle`, `unpack`
+and the bit `consolidate` sets, take a name or a list of names, and refuse a
+selection string:
+
+```python
+>>> B.consolidate(values, 'SATURATED & COSMICRAY', 'NODATA')
+array([0, 1, 2, 3, 4, 7], dtype=uint8)
+>>> B.turn_on(values, ['SATURATED', 'COSMICRAY'])
+array([6, 7, 6, 7, 6, 6], dtype=uint8)
+>>> B.turn_on(values, 'SATURATED | COSMICRAY')
+Traceback (most recent call last):
+    ...
+bitmask.bitmask.BitMaskError: 'SATURATED | COSMICRAY' is a selection string, which says which elements to test.  Give the bits to change or unpack as a bit name or a list of names, such as ['SATURATED', 'COSMICRAY'].
+
+```
+
+#### Selectors
+
+Under the hood, a selection string is read into a `BitSelector`, which can
+also be built and used directly. `parse` returns the selector a string
+describes, and `str(selector)` gives back a string that parses to an equal
+selector:
+
+```python
+>>> selector = B.parse('(SATURATED | COSMICRAY) &! NODATA')
+>>> selector
+<PixelBitMask.SATURATED|COSMICRAY: 0b110, none of NODATA: 0b1>
+>>> selector == B.any_of(B.SATURATED, B.COSMICRAY).none_of(B.NODATA)
+True
+>>> str(B.any_of(B.all_of(B.SATURATED, B.COSMICRAY), B.NODATA))
+'NODATA | (SATURATED & COSMICRAY)'
+
+```
+
+Reading a bit attribute on the class gives a selector for that bit, and the
+class's methods combine selectors, one for each operator:
+
+```python
+>>> B.SATURATED
+<PixelBitMask.SATURATED: 0b10>
+>>> B.SATURATED | B.COSMICRAY
+<PixelBitMask.SATURATED|COSMICRAY: 0b110>
+>>> B.any_of().without(B.NODATA)
+<PixelBitMask.SATURATED|COSMICRAY: 0b110>
+>>> B.all_of(B.SATURATED, B.COSMICRAY)
+<PixelBitMask: SATURATED & COSMICRAY>
+
+```
+
+| Method | String |
+|---|---|
+| `any_of(...)` | `A \| B`, and `*` with no arguments |
+| `all_of(...)` | `A & B` |
+| `odd_of(...)` | `A ^ B` |
+| `selector.none_of(...)` | `S &! T` |
+| `selector.without(...)` | `S - T` |
+
+A term given to these methods is a bit name, a selector, or a list of them,
+and a selector given as a term is a sub-expression. `all_of` and `odd_of` need
+at least two different terms. The `BitSelector` constructor builds the same
+selectors, with one of `any_of`, `all_of` or `odd_of`, and optionally
+`none_of`:
+
+```python
+>>> from bitmask import BitSelector
+>>> BitSelector(B, all_of=['SATURATED', 'COSMICRAY'], none_of='NODATA')
+<PixelBitMask: (SATURATED & COSMICRAY) &! NODATA>
+
+```
+
+A selector can be given as `flag` wherever a string can, and a selector that
+is a plain set of bits, such as `B.SATURATED | B.COSMICRAY`, can also name the
+bits to change.
 
 A selector is deliberately not an integer: comparing or combining it with raw
 values (`value == B.SATURATED`, `value & B.SATURATED`) raises `TypeError`,
@@ -319,6 +345,9 @@ array([[4, 0, 0],
 np.True_
 >>> mask.flagged_bits((1, 2))
 ['SATURATED']
+>>> mask.flagged(flag='COSMICRAY &! NODATA')
+array([[ True, False, False],
+       [False, False, False]])
 >>> mask
 PixelBitMask(shape=(2, 3), dtype=uint8; 2 of 6 flagged; SATURATED: 1, COSMICRAY: 1)
 
@@ -416,16 +445,16 @@ named as methods alongside the bits, and work on any instance:
 ```python
 >>> class PhotometryBitMask(PixelBitMask):
 ...     def bad_for_photometry(self):
-...         B = type(self)
-...         return self.flagged(flag=B.NODATA | B.SATURATED)
+...         return self.flagged(flag='NODATA | SATURATED')
 ...
 >>> PhotometryBitMask(np.array([0, 2, 4], dtype=np.uint8)).bad_for_photometry()
 array([False,  True, False])
 
 ```
 
-On an instance, `self.NODATA` is the `BitPlane` of the bit, not a selector,
-so the selectors come from the class, `type(self)`.
+To build a selector in such a method instead, take it from the class,
+`type(self)`: on an instance, `self.NODATA` is the `BitPlane` of the bit, not
+a selector.
 
 ### Retiring a bit
 
@@ -620,20 +649,26 @@ TypeError: A BitSelector cannot be used in a comparison with mask values, since 
 ```
 
 **Not testing a bit is different from rejecting the elements that have it.**
-`without` removes a bit from those tested, so an element with that bit and
-another is still selected for the other. `none_of` rejects every element that
-has the bit, whatever else is set. (These replace the `exclude` and `and_not`
-keywords of the classes `bitmask` was adapted from, whose names didn't say
-which was which.)
+`-` (`without`) removes a bit from those tested, so an element with that bit
+and another is still selected for the other. `&!` (`none_of`) rejects every
+element that has the bit, whatever else is set. (These replace the `exclude`
+and `and_not` keywords of the classes `bitmask` was adapted from, whose names
+didn't say which was which.)
 
 ```python
 >>> both = PixelBitMask(np.array([2, 4, 6], dtype=np.uint8))
->>> both.flagged(flag=B.any_of().without(B.COSMICRAY))
+>>> both.flagged(flag='* - COSMICRAY')
 array([ True, False,  True])
->>> both.flagged(flag=B.any_of().none_of(B.COSMICRAY))
+>>> both.flagged(flag='* &! COSMICRAY')
 array([ True, False, False])
 
 ```
+
+**Strings select elements; bits are changed by name.** A selection string
+says which elements to test, so `flagged` and `consolidate` accept one.
+`turn_on`, `turn_off`, `toggle` and `unpack` take a bit name or a list of
+names, since a string such as `'SATURATED & COSMICRAY'` has no meaning as bits
+to set.
 
 **`invert=True` is not `~mask`.** `flagged(flag, invert=True)` is True where
 the selection isn't met (for a set of bits, where none of them is set), the
@@ -642,7 +677,7 @@ bit operation: a new mask with each declared bit flipped, so
 `(~mask).flagged(flag)` is True where *any* of the selected bits is clear:
 
 ```python
->>> pair = B.SATURATED | B.COSMICRAY
+>>> pair = 'SATURATED | COSMICRAY'
 >>> both.flagged(flag=pair, invert=True)
 array([False, False, False])
 >>> (~both).flagged(flag=pair)
@@ -650,10 +685,10 @@ array([ True,  True, False])
 
 ```
 
-**A selection that selects nothing is an error.**
-`B.SATURATED.none_of(B.SATURATED)`, or `without` removing every bit tested,
-would quietly flag no element at all, which is almost never what was meant. Refusing it, in strings and methods
-alike, turns a silent mistake into an error at the line that made it.
+**A selection that selects nothing is an error.** `'SATURATED &! SATURATED'`,
+or `-` removing every bit tested, would quietly flag no element at all, which
+is almost never what was meant. Refusing it, in strings and selectors alike,
+turns a silent mistake into an error at the line that made it.
 
 **Selection strings have no operator precedence.** `'A | B & C'` reads as
 `'A | (B & C)'` to anyone who knows Python and as `'(A | B) & C'` to anyone
@@ -694,10 +729,12 @@ array([ True, False, False])
 *For ignoring undeclared bits*, as `flagged()` does:
 
 - The class is the definition of the mask. A bit it doesn't name has no
-  meaning to select on, and "any bit" in a selector means any declared bit.
+  meaning to select on, and `*` in a selection string means any declared bit.
 - A position may be reserved because other software, or a later version of
-  the definition, uses it. Data written under a newer definition, read with
-  an older class, shouldn't suddenly have every such element flagged.
+  the definition, uses it. Values written under a newer definition and
+  handled as raw values, or read without checking the header, shouldn't
+  suddenly have every such element flagged. (`validate_header` refuses a
+  header whose definitions differ from the class's.)
 - The warning tells the user when it happens, and `undeclared()` finds the
   elements.
 
@@ -816,10 +853,10 @@ retired bits become ordinary flags, since a map can't retire one.
 
 `bitfield_to_boolean_mask(bitfield, ignore_flags=...)` is True where a bit is
 set that isn't ignored. `BitMask.flagged` is True where a selected bit is set,
-so an ignored bit is one removed from the selection with `without`:
+so an ignored bit is one removed from the selection with `-`:
 
 ```python
->>> B.flagged(217, flag=B.any_of().without(B.WARM, B.DEAD))
+>>> B.flagged(217, flag='* - (WARM | DEAD)')
 True
 >>> bitfield_to_boolean_mask(217, ignore_flags='16,64')
 array(True)
@@ -827,7 +864,9 @@ array(True)
 ```
 
 The rows of astropy's Table 1, each a bit field and the bit mask it ignores,
-give the same results. `B.flagged_bits(n)` names the bits of an integer, and
+give the same results. Here the bits to ignore are integers, so the selection
+is built with selectors rather than written as a string.
+`B.flagged_bits(n)` names the bits of an integer, and
 gives an empty list for 0, so it also serves when nothing is ignored.
 `B.from_value(n)` gives a selector for the bits instead, but refuses 0, since
 a selection must select something:
@@ -847,9 +886,9 @@ The table's last row ignores every bit (255), which leaves nothing to test:
 astropy's other examples:
 
 ```python
->>> B.flagged(9, flag=B.any_of().without(B.CR, B.RAINY, B.DEAD))
+>>> B.flagged(9, flag='* - (CR | RAINY | DEAD)')
 False
->>> B.flagged([9, 10, 73, 217], flag=B.any_of().without(B.CR, B.RAINY, B.DEAD))
+>>> B.flagged([9, 10, 73, 217], flag='* - (CR | RAINY | DEAD)')
 array([False,  True, False,  True])
 >>> B.flagged([9, 10, 73, 217],
 ...           flag='* - (CR | RAINY | DEAD)').astype(np.uint8)
@@ -861,7 +900,7 @@ array([0, 1, 0, 1], dtype=uint8)
 the only flags tested. That is a plain selection:
 
 ```python
->>> B.flagged([9, 10, 73, 217], flag=B.GHOST | B.CLOUDY | B.WARM | B.HOT | B.SATURATED)
+>>> B.flagged([9, 10, 73, 217], flag='GHOST | CLOUDY | WARM | HOT | SATURATED')
 array([False,  True, False,  True])
 >>> bitfield_to_boolean_mask([9, 10, 73, 217], ignore_flags='~2+4+16+32+128')
 array([False,  True, False,  True])
@@ -871,8 +910,7 @@ array([False,  True, False,  True])
 `good_mask_value=True` inverts the boolean mask, as `invert=True` does:
 
 ```python
->>> B.flagged([9, 10, 73, 217], flag=B.any_of().without(B.CR, B.RAINY, B.DEAD),
-...           invert=True)
+>>> B.flagged([9, 10, 73, 217], flag='* - (CR | RAINY | DEAD)', invert=True)
 array([ True, False,  True, False])
 
 ```
@@ -902,7 +940,7 @@ array([False,  True, False,  True])
 | `good_mask_value=True` | `invert=True` |
 | `dtype=np.uint8` | `.astype(np.uint8)` on the result |
 | `ignore_flags=None`, `'None'`, `'INDEF'`, `'~0'` | `np.zeros(np.shape(dq), dtype=bool)` (nothing is flagged) |
-| `interpret_bit_flags('SATURATED,BLEED', flag_name_map=ImageDQ)` | `int(B.parse('SATURATED \| BLEED'))` |
+| `interpret_bit_flags('SATURATED,BLEED', flag_name_map=ImageDQ)` | `flag='SATURATED \| BLEED'`, given directly; `int(B.parse('SATURATED \| BLEED'))` for the integer |
 
 `B` stands for the mask class. Two differences matter when results are
 compared:
@@ -912,7 +950,7 @@ compared:
   `StDQ` does above. `undeclared()` finds values with other bits set, and a
   mask instance warns about them.
 - **Selection strings have their own syntax**, with case-sensitive names and
-  no integers (see [Selection strings](#selection-strings)). astropy's `,` and
+  no integers (see [Selecting bits](#selecting-bits)). astropy's `,` and
   `+` become `|`; a string of flags to ignore, `'SATURATED,BLEED'`, becomes
   `'* - (SATURATED | BLEED)'`; and one with a leading `~`, which tests only
   the flags given, becomes `'SATURATED | BLEED'`. In astropy `~` means "only

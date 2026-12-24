@@ -13,9 +13,9 @@ Drafting notes, to remove before submission:
 
 author: Kyle Westfall
 
-date-created: 2026 December 18 <replace with the submission date>
+date-created: 2026 December 23 <replace with the submission date>
 
-date-last-revised: 2026 December 18
+date-last-revised: 2026 December 23
 
 date-accepted: <to be filled in>
 
@@ -98,8 +98,8 @@ as 0 and 1.
 **The `flags` attribute duplicates the mask without its meaning.** `NDDataArray`
 and `CCDData` accept a separate `flags` array, or a `FlagCollection` of named
 arrays, beside the mask. Arithmetic, slicing and the rest of `NDData` ignore it,
-`CCDData.write` stores it as an extra image extension, one per flag for a
-`FlagCollection`, and nothing records what its values mean.
+`CCDData.write` stores it, when given `hdu_flags`, as an extra image extension,
+one per flag for a `FlagCollection`, and nothing records what its values mean.
 
 ### Usage
 
@@ -204,6 +204,8 @@ each rule turns a likely mistake into an error at the line that makes it:
 - **A selection must be able to select something.** `"SATURATED &! SATURATED"`,
   which no element can match, raises, as does a bit name the class does not
   declare.
+- **Removing bits works on sets of names.** The left side of `-` is `*`, a
+  name, or names joined by `|`, so `"(A & B) - C"` raises.
 
 A selection string says which *elements* to test, so it is accepted where
 elements are tested (`flagged` and the selection given to `consolidate`).
@@ -290,15 +292,15 @@ PIXBITH = '63aad72ed2471d4d'   / Fingerprint of the bit definitions
 `CCDData.read` checks the cards against the class given as `mask_bitmask`, and
 raises `BitMaskError` if any bit's name or position differs from the file's (a
 bit added, removed, moved, or renamed since the file was written), or if the
-file records no definitions. A changed description with
-unchanged names issues a `BitMaskWarning`. Without `mask_bitmask`, the mask is
-read as booleans, as it is today.
+file records no definitions. A changed description with unchanged names issues
+a `BitMaskWarning`. Without `mask_bitmask`, the mask is read as booleans, as it
+is today.
 
 ### Benefits
 
 - **The meaning of a mask travels with it.** A mask instance knows its class, so
   its bits can be read by name wherever it goes, and the class's definitions are
-  written to, and checked against, every file it is stored in.
+  written to, and checked against, every FITS file `CCDData` writes it to.
 
 - **Mistakes fail at the line that makes them.** Undeclared names, bits that do
   not fit the integer type, casts that would lose bits, selections that can
@@ -402,9 +404,9 @@ These choices are deliberate and prevent mistakes that are easy to make with raw
 integer masks:
 
 - **Bits are named, never compared by value.** A value equals a bit's value only
-  when no other bit is set, so `value == SATURATED` misses every element with a
-  second flag. So `B.SATURATED` is a selector, not an integer, and comparing it
-  with values raises.
+  when no other bit is set, so `value == 2` misses every element with a second
+  flag as well as `SATURATED`. So `B.SATURATED` is a selector, not an integer,
+  and comparing it with values raises.
 
 - **Not testing a bit differs from rejecting the elements that have it.**
   `"* - COSMICRAY"` removes `COSMICRAY` from the bits tested, so an element with
@@ -691,6 +693,101 @@ first major release at least a year later, as APE 2 requires:
 
 `InvalidBitFlag`, raised by the deprecated functions, is removed with them.
 
+### Migrating from the deprecated interface
+
+**Declaring the flags.** A `BitFlagNameMap` declares each flag by its value, a
+power of 2; a `BitMask` declares each bit by its position, so the flag `2**k`
+is the bit at position `k`. An existing map converts directly, and
+`to_flag_name_map` goes the other way for code that still needs a map:
+
+```python
+>>> from astropy.utils.exceptions import AstropyDeprecationWarning
+>>> from astropy.nddata.bitmask import BitFlagNameMap, bitfield_to_boolean_mask
+>>> with warnings.catch_warnings():
+...     warnings.simplefilter("ignore", AstropyDeprecationWarning)
+...     class ImageDQ(BitFlagNameMap):
+...         NODATA = 1, "Pixel has no data"
+...         SATURATED = 2, "Pixel is saturated"
+...         COSMICRAY = 8, "Pixel is affected by a cosmic ray"
+...
+>>> ImageBitMask = BitMask.from_flag_name_map(ImageDQ, name="ImageBitMask", prefix="IMG")
+>>> list(ImageBitMask.bits.values())
+[BitDef('NODATA', 0, 'Pixel has no data'), BitDef('SATURATED', 1, 'Pixel is saturated'), BitDef('COSMICRAY', 3, 'Pixel is affected by a cosmic ray')]
+
+```
+
+**Creating boolean masks.** `bitfield_to_boolean_mask` is true where a bit is
+set that is not ignored; `flagged` is true where the selection is met. So the
+flags to ignore become bits removed from `*` with `-`, and a leading `~` (or
+`flip_bits=True`), which tests only the flags given, becomes a plain
+selection:
+
+```python
+>>> raw = np.array([0, 1, 2, 3, 8, 10])
+>>> with warnings.catch_warnings():
+...     warnings.simplefilter("ignore", AstropyDeprecationWarning)
+...     ignored = bitfield_to_boolean_mask(
+...         raw, ignore_flags="NODATA", flag_name_map=ImageDQ
+...     )
+...     only = bitfield_to_boolean_mask(
+...         raw, ignore_flags="~(SATURATED+COSMICRAY)", flag_name_map=ImageDQ
+...     )
+...
+>>> np.array_equal(ignored, ImageBitMask.flagged(raw, flag="* - NODATA"))
+True
+>>> np.array_equal(only, ImageBitMask.flagged(raw, flag="SATURATED | COSMICRAY"))
+True
+
+```
+
+The other arguments map as follows, with `B` the mask class:
+
+| Deprecated | Replacement |
+|---|---|
+| `ignore_flags="A,B"`, `"A+B"` or `"A\|B"`, with `flag_name_map` | `flag="* - (A \| B)"` |
+| `ignore_flags="~(A+B)"`, or `flip_bits=True` | `flag="A \| B"` |
+| `ignore_flags` as integers (`24`, `[8, 16]`, `"8,16"`) | `flag=B.any_of().without(B.from_value(24))`, since strings hold only names |
+| `ignore_flags=0` (the default) | `flag=None` (the default): any declared bit |
+| `ignore_flags=None`, `"None"` or `"INDEF"` | Nothing is flagged: `np.zeros(shape, dtype=bool)` |
+| `good_mask_value=True` | `invert=True` |
+| `dtype=np.uint8` | `.astype(np.uint8)` on the result |
+| `interpret_bit_flags("A,B", flag_name_map=...)` | The string `"A \| B"`, given as `flag`; `int(B.parse("A \| B"))` for the integer |
+
+**Replacing `flags`.** Code that keeps a boolean mask and the reasons in
+`flags`, or in a `FlagCollection` of one array per reason, keeps both in one
+`BitMask` mask instead, with one bit per reason. The boolean comes from
+`flagged`:
+
+```python
+>>> dq = np.array([[1, 0, 0], [0, 0, 8]], dtype=np.uint8)
+>>> ccd = CCDData(data, unit="adu", mask=ImageBitMask(dq))
+>>> ccd.mask.flagged(flag="COSMICRAY")
+array([[False, False, False],
+       [False, False,  True]])
+
+```
+
+where the deprecated form was `CCDData(data, unit="adu", mask=dq != 0,
+flags=dq)`. `CCDData.write` then records the definitions with the mask, in
+place of a separate extension written with `hdu_flags`, and `CCDData.read`
+with `mask_bitmask` reads it back. A file written with `hdu_flags` can still
+be read during the deprecation period, and its flags wrapped as a `BitMask`
+of the matching class.
+
+**Differences to watch for.**
+
+- `bitfield_to_boolean_mask` counts every set bit, while `flagged` tests only
+  the bits the class declares (open question 1). Declare every bit the data
+  use; `undeclared()` finds elements with any other bit set.
+- Names in a selection string are case-sensitive, where a `BitFlagNameMap`
+  ignores case, and the strings refuse integers, `~`, `,` and `+`.
+- Code that indexes with the mask (`data[ccd.mask]`) must say
+  `ccd.mask.flagged()` once the mask is a `BitMask` (see [Changes in
+  behavior](#changes-in-behavior)).
+
+The stand-alone package's documentation rewrites every example of the current
+`astropy.nddata.bitmask` documentation in this way.
+
 ### Changes in behavior
 
 Apart from the deprecation warnings, no existing code changes behavior unless it
@@ -769,10 +866,11 @@ raises on a `BitMask`. Past the setter, nine analysis functions select
 `SpectrumCollection.from_spectra` builds an array from a list of masks, and the
 three writers store the mask directly; each would raise. `excise_regions` and
 the `move_spectral_axis` argument of `Spectrum` work, but return plain integers
-through `np.delete` and `np.swapaxes`.  The `flux[~mask]` selections are already wrong today for a plain
-integer mask, which `specutils`' own JWST and `wcs1d` readers create: `~` is
-then a bitwise NOT, and its result indexes the flux, which selects the wrong
-pixels or raises `IndexError`. That has been reported separately (<link>).
+through `np.delete` and `np.swapaxes`.  The `flux[~mask]` selections are already
+wrong today for a plain integer mask, which `specutils`' own JWST and `wcs1d`
+readers create: `~` is then a bitwise NOT, and its result indexes the flux,
+which selects the wrong pixels or raises `IndexError`. That has been reported
+separately (<link>).
 `specutils` would:
 
 - keep a `BitMask` in the `Spectrum` mask setter, or convert it with

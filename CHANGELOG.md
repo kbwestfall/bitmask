@@ -129,3 +129,5 @@ All notable changes to `bitmask` are recorded here. Versions are git tags; see
 - `flagged` and `consolidate` accept a selection string as `flag`. `turn_on`,
   `turn_off`, `toggle`, `unpack` and the bit `consolidate` sets refuse one, and
   a list of bits refuses a selection string as an item.
+- `README.md` leads with selection strings; `BitSelector` is described after
+  them.

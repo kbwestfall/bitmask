@@ -1563,6 +1563,32 @@ becomes `APE<n>.rst` in the `astropy-APEs` repository, from its `APEtemplate.rst
     the earliest** (8.1.0 at rc2, `main` at 9.0.dev) and the **PypeIt paths** (3.0.1, the
     latest release) are as stated. Upstream astropy `main` is still at the branch's base
     (2026-12-18), so the Phase 5 audit of `astropy.nddata` stands.
+- **The astropy docs page leads with selection strings** (2026-12-23), as the draft does
+  (uncommitted in the astropy branch). "Selecting Bits" now opens with `flagged(flag="...")`
+  examples, the string syntax table, its rules, `"* - X"` against `"* &! X"`, and the refusal
+  by the methods that change bits; `BitSelector` follows in a "Selectors" subsection. The
+  introduction, the methods table, the instance example, "Methods of Your Own" and the
+  migration section use strings too, and `validate_header` is described as refusing any
+  change of name or position. The page's doctests, pre-commit and a nitpicky Sphinx build
+  pass (only upstream's `astropy.samp` warning).
+- **`README.md` leads with selection strings too** (2026-12-23), in the same arrangement as
+  the astropy page: "Selecting bits" opens with strings, with `BitSelector` in a "Selectors"
+  subsection, and the introduction, methods table, instance example, "Methods of your own",
+  "Interface choices" and the migration guide use strings where they can. Its doctests pass.
+- **Migration advice in the draft** (2026-12-23): a "Migrating from the deprecated
+  interface" subsection of "Backward compatibility", after the deprecations, at the user's
+  request. It converts a `BitFlagNameMap` with `from_flag_name_map`, checks two
+  `bitfield_to_boolean_mask` calls against the equivalent selection strings (warnings
+  suppressed in the example), maps the remaining arguments in a table, replaces `flags` with
+  a `BitMask` mask, and lists the differences to watch for. The doctest passes.
+- **Consistency pass on the draft** (2026-12-23), after the migration subsection was added.
+  Fixed: `CCDData.write` stores `flags` only when given `hdu_flags`; the definitions travel
+  with every FITS file `CCDData` writes, not every file; the syntax rules now say the left
+  side of `-` must be a set of names (`"(A & B) - C"` raises, as checked); and the
+  compared-by-value example is `value == 2` rather than `value == SATURATED`. Two paragraphs
+  were rewrapped. The `ccdproc` claim that all four `TypeError`s come from the Array API
+  check was confirmed, `rebin`'s included (`array_namespace` fails on the mask). The doctest
+  passes.
 - **Still open:** the draft pull request's link, the release numbers, the `specutils` report
   (D56), the astropy-dev post and the survey of users of the deprecated APIs. A comment at the
   top of the draft lists them.
