@@ -1523,6 +1523,46 @@ becomes `APE<n>.rst` in the `astropy-APEs` repository, from its `APEtemplate.rst
   item. A single word is still a name, so an unknown one is still reported as unrecognized.
   Copied to the astropy branch; both test suites pass, and the draft's doctest passes as
   written.
+- **Two more open questions** (2026-12-23), added at the user's request and, like the first,
+  with the case on each side and no recommendation:
+  - **3. Should `NDDataArray` and `CCDData` give an empty mask its array?** Checked first: the
+    mask setter (`compat.py`) raises `ValueError` for a `BitMask` with no array or of the
+    wrong shape, from the constructor and on assignment, for both classes; the base `NDData`
+    checks neither, which the draft now says. The question weighs filling the mask with a zero
+    array of the data's shape against raising as now, with accepting the class itself
+    (`mask=PixelBitMask`) as a middle ground.
+  - **4. Should `BitMask` itself, or a class with no bits, have instances?** `BitMask` is not
+    abstract: it is a class with no bits, and so instantiable. Checked: such an instance
+    warns that every set bit is undeclared, `flagged()` is never true while the boolean
+    conversion is, and a class with no bits cannot validate its own header (`to_header()`
+    writes only the fingerprint, which `validate_header` refuses as recording no
+    definitions). The question lists the uses (placeholders, keeping integers of unknown
+    meaning on `NDDataArray`, generic code) against the objections, with options from
+    allowing every instance, as now, to refusing instances of any class with no bits. The
+    code is unchanged.
+- **Claims re-checked** (2026-12-23), after the user's full read, in scratch clones and a
+  scratch environment, leaving the forks and the user's environments untouched:
+  - **Speed.** `timing.py` gives 0.9 to 1.2 times `bitfield_to_boolean_mask`, about 5 ms on
+    4096 × 4096 `uint8`, but times only sets of bits. Selection strings with logic take
+    longer: `"SATURATED & COSMICRAY"` 8.6 ms, `"(SATURATED | COSMICRAY) &! NODATA"` 15.9 ms;
+    `parse` 0.03 ms. The draft's "any number of bits takes one pass" now says sets of bits,
+    with these numbers.
+  - **`ccdproc`** at upstream `bce929a`, run against the astropy branch itself (not the
+    simulated setter): the mask survives copies and slices; `rebin`, `ccd_process` with
+    `bad_pixel_mask`, `cosmicray_lacosmic` and `wcs_project` raise `TypeError`; `sigma_func`
+    given a `CCDData` raises `BitMaskError`. The `flags` and `bitfield_to_boolean_mask` uses,
+    and warnings as errors, are as stated. Its Array API work is on `main` for the
+    unreleased 2.6.0 (2.5.1 is the latest release).
+  - **`specutils`**, unchanged upstream since `733aaf2`: the nine `flux[~mask]` functions,
+    the three writers (two FITS and the asdf converter) and the integer DQ masks of the JWST
+    and `wcs1d` readers are as stated. `move_spectral_axis` is an argument of `Spectrum`, not
+    a function; the draft now says so.
+  - **`ndcube`** at upstream `4bfb030` (many commits since 2.4.3, including a `rebin` fix):
+    same results; `rebin` still raises `AttributeError` at `ndcube.py:1329`.
+  - **APE 2** (deprecation visible for at least a year, changes in major releases), **9.0 at
+    the earliest** (8.1.0 at rc2, `main` at 9.0.dev) and the **PypeIt paths** (3.0.1, the
+    latest release) are as stated. Upstream astropy `main` is still at the branch's base
+    (2026-12-18), so the Phase 5 audit of `astropy.nddata` stands.
 - **Still open:** the draft pull request's link, the release numbers, the `specutils` report
   (D56), the astropy-dev post and the survey of users of the deprecated APIs. A comment at the
   top of the draft lists them.
