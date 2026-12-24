@@ -70,7 +70,7 @@ Since that original implementation, I introduced the `BitMask` class into PypeIt
 (`pypeit/core/bitmask.py`) and extended it to directly host an underlying mask
 array (`pypeit/images/bitmaskarray.py`).  The class has been rewritten for this
 APE in a stand-alone package,
-[`bitmask`](https://github.com/kbwestfall/bitmask), which follows astropy's
+[`bitmask`](https://github.com/kbwestfall/bitmask), which follows Astropy's
 conventions and can be copied into `astropy/nddata/bitmask.py` unchanged (PR
 XXXX); i.e., this APE is aimed at upstreaming this utility.  Of course I'm
 biased, but, compared to the existing `astropy.nddata.bitmask` module, I find
@@ -321,14 +321,16 @@ read as booleans, as it is today.
 
 - **A stand-alone package meanwhile.** The
   [`bitmask`](https://github.com/kbwestfall/bitmask) package works with current
-  astropy releases, and its documentation includes a guide to migrating from
+  Astropy releases, and its documentation includes a guide to migrating from
   `astropy.nddata.bitmask`, with every example of the current documentation
   rewritten.
 
-### A mask instance as `NDData.mask`
+### A `BitMask` subclass instance as `NDData.mask`
 
-To `numpy`, a mask instance is its integer array, except where that would be
-ambiguous or would lose the bits:
+The behavior of an instances of a `BitMask` subclass is meant to be intuitive
+but also prohibit use that may be ambiguous.  The following table provides the
+current behavior of two instances of a subclass of `BitMask` (`a` and `b`) for
+specific operations:
 
 | Expression | Result |
 |---|---|
@@ -348,64 +350,86 @@ no conversion without a type because the two obvious answers, the integers and t
 are both plausible: `data[mask]` with integers is fancy indexing, which raises or, worse,
 selects the wrong elements.
 
-The changes to `astropy.nddata`:
+Related changes to `astropy.nddata` include:
 
-- **`NDDataArray` and `CCDData`** keep a `BitMask` instance given as the mask; one with no
-  array, or with a shape that differs from the data's, raises `ValueError`. Any other mask is
-  converted to booleans, as it is today, so a plain integer array still becomes a boolean.
-  The base `NDData` is unchanged: it already stores any object.
-- **Arithmetic.** The default `handle_mask` of `add`, `subtract`, `multiply` and `divide`
-  becomes `astropy.nddata.mask_or`, a function that combines two masks of the same
-  `BitMask` subclass bit by bit, two masks of different classes as booleans with a
-  `BitMaskWarning` that the bits were dropped, and every other pair with `numpy.logical_or`.
-  An explicit `handle_mask` is done as requested: `numpy.logical_or` gives a boolean even
-  for two masks of the same class, and `numpy.bitwise_or` with a `BitMask` and a boolean
-  raises. Operations that collapse an axis (`sum`, `mean`, `min`, `max`) give a boolean mask,
-  as they do today.
-- **`CCDData` and FITS.** `CCDData.write` and `to_hdu` write a `BitMask` mask as its integers,
-  with `to_header()`'s cards in the mask extension. `CCDData.read` takes a new argument,
-  `mask_bitmask`, the class to read the mask as.
-- **The deprecations** listed under [Backward compatibility](#backward-compatibility).
+- **`NDDataArray` and `CCDData`** keep a `BitMask` instance given as the mask;
+  one with no array (open question 3), or with a shape that differs from the
+  data's, raises `ValueError`.  Any other mask is converted to booleans, as it
+  is today, so a plain integer array still becomes a boolean.  The base `NDData`
+  is unchanged: it already stores any object, and it does not check the mask, so
+  it accepts a `BitMask` with no array or of the wrong shape.
 
-New public names in `astropy.nddata`: `BitMask`; `BitDef`, one bit of a declaration;
-`BitSelector`, a selection of bits; `BitPlane`, the view of one bit of an instance returned
-by `mask.SATURATED`; `BitMaskMeta`, the metaclass that checks declarations; `mask_or`; and
-the exceptions `BitMaskError` (invalid flags, values or headers), `BitMaskCodingError` (an
-invalid declaration, a subclass of `BitMaskError`) and the warning `BitMaskWarning`.
+- **Arithmetic.** The default `handle_mask` of `add`, `subtract`, `multiply` and
+  `divide` becomes `astropy.nddata.mask_or`, a function that combines two masks
+  of the same `BitMask` subclass bit by bit, two masks of different classes as
+  booleans with a `BitMaskWarning` that the bits were dropped, and every other
+  pair with `numpy.logical_or`.  An explicit `handle_mask` is done as requested:
+  `numpy.logical_or` gives a boolean even for two masks of the same class, and
+  `numpy.bitwise_or` with a `BitMask` and a boolean raises. Operations that
+  collapse an axis (`sum`, `mean`, `min`, `max`) give a boolean mask, as they do
+  today.
+
+- **`CCDData` and FITS.** `CCDData.write` and `to_hdu` write a `BitMask` mask as
+  its integers, with `to_header()`'s cards in the mask extension. `CCDData.read`
+  takes a new argument, `mask_bitmask`, the class to use when reading the mask.
+
+- **The deprecations** listed under [Backward
+  compatibility](#backward-compatibility).
+
+New public names in `astropy.nddata`:
+
+- `BitMask`;
+- `BitDef`, one bit of a declaration;
+- `BitSelector`, a selection of bits;
+- `BitPlane`, the view of one bit of an instance returned by `mask.SATURATED`;
+- `BitMaskMeta`, the metaclass that checks declarations; `mask_or`;
+- and the exceptions `BitMaskError` (invalid flags, values or headers),
+  `BitMaskCodingError` (an invalid declaration, a subclass of `BitMaskError`)
+  and the warning `BitMaskWarning`.
 
 ### Interface choices
 
-These choices are deliberate, and each prevents a mistake that is easy to make with raw
+These choices are deliberate and prevent mistakes that are easy to make with raw
 integer masks:
 
-- **Bits are named, never compared by value.** A value equals a bit's value only when no
-  other bit is set, so `value == SATURATED` misses every element with a second flag. So
-  `B.SATURATED` is a selector, not an integer, and comparing it with values raises.
-- **Not testing a bit differs from rejecting the elements that have it.** `"* - COSMICRAY"`
-  removes `COSMICRAY` from the bits tested, so an element with `COSMICRAY` and another bit is
-  still selected for the other; `"* &! COSMICRAY"` rejects every element that has
-  `COSMICRAY`, whatever else is set.
-- **Strings with logic select elements; bits are changed by name.** A selection string says
-  which elements to test, so it is accepted where elements are tested. `turn_on`, `turn_off`
-  and `toggle` take a bit name or a list of names, so that `"SATURATED & COSMICRAY"`, which
-  has no meaning as bits to set, cannot be given to them.
-- **`flagged(flag, invert=True)` is not `~mask`.** The first is where the selection is not
-  met; the second is a new mask with each declared bit flipped.
-- **Selection strings are strict.** They have no operator precedence, since `"A | B & C"`
-  reads differently to different readers; they refuse integers, since bits are named; and a
-  selection that selects nothing is an error, since it is almost never what was meant. `~` is
-  not used, since astropy's current syntax gives it a different meaning from Python's.
-- **Retired bits are read but never written.** Older files may have them set, so they count
-  when testing, but they cannot be set.
+- **Bits are named, never compared by value.** A value equals a bit's value only
+  when no other bit is set, so `value == SATURATED` misses every element with a
+  second flag. So `B.SATURATED` is a selector, not an integer, and comparing it
+  with values raises.
+
+- **Not testing a bit differs from rejecting the elements that have it.**
+  `"* - COSMICRAY"` removes `COSMICRAY` from the bits tested, so an element with
+  `COSMICRAY` and another bit is still selected for the other; 
+  `"* &! COSMICRAY"` rejects every element that has `COSMICRAY`, regardless of
+  whatever else is set.
+
+- **Strings with logic can be used to select elements; bits can only be changed
+  by name.**  A selection string says which elements to test, so it is accepted
+  where elements are tested.  However, `turn_on`, `turn_off` and `toggle` take a
+  bit name or a list of names; a selection string like `"SATURATED & COSMICRAY"`
+  has no meaning as bits to set.
+
+- **`flagged(flag, invert=True)` is not `~mask`.** The first is where the
+  selection is not met; the second is a new mask with each declared bit flipped.
+
+- **Selection strings are strict.** They have no operator precedence, since
+  `"A | B & C"` reads differently to different readers; they refuse integers,
+  since bits are named; and a selection that selects nothing is an error, since
+  it is almost never what was meant. `~` is not used, since Astropy's current
+  syntax gives it a different meaning from Python's.
+
+- **Retired bits are read but never written.** Older files may have them set, so
+  they count when testing, but they cannot be set.
 
 ### Open questions for the community
 
-**1. How should undeclared bits count?** A bit is undeclared if the class gives no name to
-its position: a reserved gap, or a bit beyond the last. At present a mask instance warns,
-once, when it is given values with undeclared bits; `flagged()` and the other methods test
-only declared bits; and a conversion to booleans, which is what `np.ma.array` and code
-written for boolean masks use, is `True` wherever *any* bit is set. So the same values give
-different answers depending on how they are read; here the second value sets only bit 2, which
+**1. How should undeclared bits count?** A bit is undeclared if the class gives
+no name to its position: a reserved gap, or a bit beyond the last. At present a
+mask instance warns once when it is given values with undeclared bits;
+`flagged()` and the other methods test only declared bits; and a conversion to
+booleans, which is what `np.ma.array` and code written for boolean masks use, is
+`True` wherever *any* bit is set.  So the same values give different answers
+depending on how they are read.  Here the second value sets only bit 2, which
 `PixelBitMask` reserves:
 
 ```python
@@ -422,55 +446,186 @@ array([ True,  True, False])
 ```
 
 *For ignoring undeclared bits*, as `flagged()` does:
-- The class is the definition of the mask. A bit it does not name has no meaning to select
-  on, and `*` in a selection string means any declared bit.
-- A position may be reserved because other software, or a later version of the definition,
-  uses it. Data written under a newer definition, read with an older class, should not
-  suddenly have every such element flagged.
-- The warning tells the user when it happens, and `undeclared()` finds the elements.
+
+- The class is the definition of the mask. A bit it does not name has no meaning
+  to select on and `*` in a selection string means any *declared* bit.
+
+- A position may be reserved because other software, or a later version of the
+  definition, uses it. Data written under a newer definition, read with an older
+  class, should not suddenly have every such element flagged.
+
+- The warning tells the user when it happens and `undeclared()` finds the
+  elements.
 
 *For counting them*, as `bitfield_to_boolean_mask` does:
-- An unknown bit may well mean bad data. Treating the element as good is a failure without
-  an error, and the class's methods, given raw values, do not warn.
-- Definitions of other people's data are often incomplete, so undeclared bits are common
-  exactly where the user knows least.
-- Code moving from `bitfield_to_boolean_mask` expects every set bit to count, and the boolean
-  conversion already counts them, so `flagged()` disagrees with both.
 
-Possible middle grounds include warning from the class's methods too; counting undeclared
-bits in `flagged()` with no selection, but not in explicit selections; making the boolean
-conversion follow `flagged()`; or a class attribute choosing between ignoring, counting and
-raising.
+- An unknown bit may well mean bad data. Treating the element as good is a
+  failure without an error and the class's methods, given raw values, do not
+  warn.
 
-**2. Which names should a bit be unable to take?** Each bit is an attribute of its class
-(`PixelBitMask.SATURATED`, `mask.SATURATED`), so a bit cannot be named after a `BitMask`
-attribute or method (`flagged`, `shape`, `array`, ...), and that is checked when the class is
-created. Adding a method to `BitMask` in a later release could therefore collide with a bit
-someone has already declared. The options:
-- reserve only the class's own names, as now, and treat a new method as a breaking change;
-- also reserve the public names of `numpy.ndarray` (70 in numpy 2.5, of which only `T` is
-  upper case), at the cost of a rule tied to numpy;
-- also reserve the array attributes of the Array API standard (`dtype`, `device`, `mT`,
-  `ndim`, `shape`, `size`, `T`, `to_device`), which are library-neutral but few;
-- recommend upper-case bit names by convention, which avoids almost every collision without
-  a rule.
+- Definitions of other people's data are often incomplete, so undeclared bits
+  are common exactly where the user knows least.
+
+- Code moving from `bitfield_to_boolean_mask` expects every set bit to count,
+  and the boolean conversion already counts them, so `flagged()` disagrees with
+  both.
+
+Possible middle grounds include warning from the class's methods too; counting
+undeclared bits in `flagged()` with no selection, but not in explicit
+selections; making the boolean conversion follow `flagged()`; or a class
+attribute choosing between ignoring, counting and raising.
+
+**2. Which names should a bit be unable to take?** Each bit is an attribute of
+its class (`PixelBitMask.SATURATED`, `mask.SATURATED`), so a bit cannot be named
+after a `BitMask` attribute or method (`flagged`, `shape`, `array`, ...), and
+that is checked when the class is created. Adding a method to `BitMask` in a
+later release could therefore collide with a bit someone has already declared.
+The options:
+
+- reserve only the class's own names, as now, and treat a new method as a
+  breaking change;
+
+- also reserve the public names of `numpy.ndarray` (70 in numpy 2.5, of which
+  only `T` is upper case), at the cost of a rule tied to numpy;
+
+- also reserve the array attributes of the Array API standard (`dtype`,
+  `device`, `mT`, `ndim`, `shape`, `size`, `T`, `to_device`), which are
+  library-neutral but few;
+
+- recommend upper-case bit names by convention, which avoids almost every
+  collision without a rule.
+
+**3. Should `NDDataArray` and `CCDData` give an empty mask its array?** A
+`BitMask` instance made without values has no array (`mask.array` is None) until
+one is set. At present, giving one as the mask of `NDDataArray` or `CCDData`
+raises; an empty mask of the right size is made with `shape`:
+
+```python
+>>> CCDData(data, unit="adu", mask=PixelBitMask())
+Traceback (most recent call last):
+    ...
+ValueError: The PixelBitMask given as the mask has no array.
+>>> ccd = CCDData(data, unit="adu", mask=PixelBitMask(shape=data.shape))
+>>> ccd.mask.array
+array([[0, 0, 0],
+       [0, 0, 0]], dtype=uint8)
+
+```
+
+The alternative is for the mask setter to give such an instance a zero array of
+the data's shape, of the class's smallest unsigned type, so that
+`mask=PixelBitMask()` is enough.
+
+*For giving it an array*:
+
+- The data already fix the shape, so asking for it again is repetition, and the
+  mask cannot have any other shape.
+
+- It reads as "a mask of this class, with nothing flagged yet", which is what
+  pipelines usually start from before setting bits on `ccd.mask`.
+
+*For raising, as now*:
+
+- The setter would change the caller's object, giving it an array, or would
+  store a new instance, so that `ccd.mask is mask` is no longer true.
+
+- An instance with no array may be a mistake, such as values that were never
+  loaded. A zero array would treat every element as unflagged, with no error.
+
+- The integer type would be chosen without being asked for: a signed type, which
+  `shape` allows with `signed=True`, could not be requested this way.
+
+- `PixelBitMask(shape=data.shape)` is already short and says exactly what is
+  made, and the base `NDData`, which does not check the mask, would still behave
+  differently.
+
+A possible middle ground is to accept the class itself, `mask=PixelBitMask`, as
+the request for an empty mask of the data's shape. That changes no caller's
+object and cannot be confused with forgotten values, but it is a second way to
+say what `shape` already says.
+
+**4. Should `BitMask` itself, or a class with no bits, have instances?**
+`BitMask` is not an abstract base class: it is a class that declares no bits,
+and it can be instantiated like any subclass. A subclass may also declare no
+bits. In an instance of such a class every set bit is undeclared, so the
+instance warns when given values, `flagged()` is never true, and the conversion
+to booleans is true wherever a bit is set. Its header records no definitions, so
+the class cannot check its own header, and a mask written with it cannot be read
+back with `mask_bitmask`:
+
+```python
+>>> with warnings.catch_warnings():
+...     warnings.simplefilter("ignore")
+...     unknown = BitMask(np.array([0, 1, 4], dtype=np.uint8))
+...
+>>> unknown.flagged()
+array([False, False, False])
+>>> np.asarray(unknown, dtype=bool)
+array([False,  True,  True])
+>>> class StageBitMask(BitMask):
+...     prefix = "STAGE"
+...     bits = []
+...
+>>> StageBitMask.validate_header(StageBitMask.to_header())
+Traceback (most recent call last):
+    ...
+astropy.nddata.bitmask.BitMaskError: Header records no bit definitions with the prefix STAGE, ...
+
+```
+
+A class with no bits is useful as a class: it can hold the `prefix`, methods and
+documentation shared by a family of masks, each of which declares its own bits.
+The question is whether its instances are useful too.
+
+*For allowing instances*:
+
+- A placeholder class, for an instrument or a stage that has no flags yet, lets
+  code always receive a `BitMask` mask, with nothing flagged, and gain bits later.
+
+- `BitMask(values)` is the only way to keep an integer mask whose definitions
+
+  are unknown on `NDDataArray` or `CCDData`, which convert plain integers to
+  booleans; the boolean conversion still masks every set bit, and `undeclared()`
+  finds them.
+
+- Generic code, such as `mask_or` and the support in other packages, should
+  treat a class with no bits as one more class, with no special case.
+
+*For refusing them*:
+
+- An instance with values carries bits that no name describes, which is what the
+  class exists to prevent, and `flagged()` reporting nothing flagged where the
+  boolean conversion reports bits is a silent trap.
+
+- Two unrelated masks held as `BitMask` count as the same class, so `mask_or`
+  combines their bits as if they meant the same thing.
+
+- A placeholder cannot be written to FITS and read back, as shown above.
+
+The options include allowing instances of every class, as now; refusing
+instances of `BitMask` itself but not of a subclass with no bits; refusing
+instances of any class with no bits; and, if placeholders are kept, letting a
+class with no bits accept a header that records only its fingerprint.
 
 ### Future work: the Array API
 
-A `BitMask` holds a `numpy` array, and `array_api_compat` does not treat an instance as an
-array. This APE integrates `BitMask` with `NDData` as `NDData` is today, and takes no
-position on Array API support. The questions it leaves for later include whether a `BitMask`
-mask stays a `numpy` array on the host whatever the namespace of the data, whether the class
-should hold an array of any namespace and implement its operations through that namespace,
-and how code written against the Array API should reach the integers (`mask.array`) or the
-booleans. `ccdproc`, which is moving to the Array API, is the first package where this
-matters (see [Effects on packages that use `NDData`](#effects-on-packages-that-use-nddata)).
+A `BitMask` holds a `numpy` array, and `array_api_compat` does not treat an
+instance as an array. This APE integrates `BitMask` with `NDData` as `NDData` is
+today, and takes no position on Array API support. The questions it leaves for
+later include whether a `BitMask` mask stays a `numpy` array on the host
+whatever the namespace of the data, whether the class should hold an array of
+any namespace and implement its operations through that namespace, and how code
+written against the Array API should reach the integers (`mask.array`) or the
+booleans. `ccdproc`, which is moving to the Array API, is the first package
+where this matters (see [Effects on packages that use
+`NDData`](#effects-on-packages-that-use-nddata)).
 
 ## Branches and pull requests
 
 - The implementation: the `bitmask` branch of
-  [kbwestfall/astropy](https://github.com/kbwestfall/astropy/tree/bitmask), to be opened as
-  a draft pull request: <link>.
+  [kbwestfall/astropy](https://github.com/kbwestfall/astropy/tree/bitmask), to
+  be opened as a draft pull request: <link>.
+
 - The stand-alone package, with its documentation and migration guide:
   [kbwestfall/bitmask](https://github.com/kbwestfall/bitmask).
 
@@ -478,32 +633,40 @@ matters (see [Effects on packages that use `NDData`](#effects-on-packages-that-u
 
 The draft pull request contains all of it:
 
-1. `astropy/nddata/bitmask.py` gains `BitMask` and its classes. The current functions and
-   classes stay in the module, unchanged except for their deprecation.
-2. `astropy/nddata/tests/test_bitmask.py` gains the tests of the new classes; astropy's
-   existing tests of the deprecated interface stay, as the file's last block, until the
-   interface is removed.
-3. `NDDataArray`'s mask setter, `NDArithmeticMixin`'s default `handle_mask`, `CCDData`'s FITS
-   reader and writer, and the one place in `nduncertainty.py` that reshapes the mask
-   (uncertainty propagation for `min` and `max` along an axis) accept a `BitMask`. Every
-   other conversion of a mask in `astropy.nddata` was audited and works unchanged.
-4. The deprecations, with the existing tests of `flags` and `FlagCollection` ignoring the
-   warnings, and new tests for `BitMask` masks through slicing, arithmetic, `np.ma` and a
-   FITS round trip.
-5. Documentation: `docs/nddata/bitmask.rst` now describes `BitMask` and how to migrate from
-   the deprecated functions, whose documentation stays at the end of the page, in a section
-   marked deprecated; `docs/nddata/ccddata.rst` gains an example of a `BitMask` mask.
+1. `astropy/nddata/bitmask.py` gains `BitMask` and its classes. The current
+   functions and classes stay in the module, unchanged except for their
+   deprecation.
 
-Removing the deprecated interface, after the deprecation period, is a separate pull request.
-The author will carry out every step, and maintain `BitMask` in `astropy.nddata`.
+2. `astropy/nddata/tests/test_bitmask.py` gains the tests of the new classes;
+   Astropy's existing tests of the deprecated interface stay, as the file's last
+   block, until the interface is removed.
+
+3. `NDDataArray`'s mask setter, `NDArithmeticMixin`'s default `handle_mask`,
+   `CCDData`'s FITS reader and writer, and the one place in `nduncertainty.py`
+   that reshapes the mask (uncertainty propagation for `min` and `max` along an
+   axis) accept a `BitMask`. Every other conversion of a mask in
+   `astropy.nddata` was audited and works unchanged.
+
+4. The deprecations, with the existing tests of `flags` and `FlagCollection`
+   ignoring the warnings, and new tests for `BitMask` masks through slicing,
+   arithmetic, `np.ma` and a FITS round trip.
+
+5. Documentation: `docs/nddata/bitmask.rst` now describes `BitMask` and how to
+   migrate from the deprecated functions, whose documentation stays at the end
+   of the page, in a section marked deprecated; `docs/nddata/ccddata.rst` gains
+   an example of a `BitMask` mask.
+
+Removing the deprecated interface, after the deprecation period, is a separate
+pull request.  The author can carry out every step and help maintain `BitMask`
+in `astropy.nddata`.
 
 ## Backward compatibility
 
 ### Deprecations
 
-Each of these issues an `AstropyDeprecationWarning` from the release that includes this APE's
-implementation (9.0 at the earliest), and is removed in the first major release at least a
-year later, as APE 2 requires:
+Each of these issues an `AstropyDeprecationWarning` from the release that
+includes this APE's implementation (9.0 at the earliest), and is removed in the
+first major release at least a year later, as APE 2 requires:
 
 | Deprecated | Replacement |
 |---|---|
@@ -518,100 +681,140 @@ year later, as APE 2 requires:
 
 ### Changes in behavior
 
-Apart from the deprecation warnings, no existing code changes behavior unless it receives a
-`BitMask`: boolean masks, plain integer masks and masks of any other type are treated as they
-are today, by the new default `handle_mask` included. Code that receives a
-`BitMask` mask, from a user or from a file read with `mask_bitmask`, meets these differences:
+Apart from the deprecation warnings, no existing code changes behavior unless it
+receives a `BitMask`: boolean masks, plain integer masks and masks of any other
+type are treated as they are today, by the new default `handle_mask` included.
+Code that receives a `BitMask` mask, from a user or from a file read with
+`mask_bitmask`, meets these differences:
 
-- **The mask of `NDDataArray` and `CCDData` is no longer always a boolean array.**
-- **Indexing with it raises.** `data[ccd.mask]` and `data[~ccd.mask]` raise `BitMaskError`;
-  the code must say `ccd.mask.flagged()`, or `np.asarray(ccd.mask, dtype=bool)`. This
-  failure is loud.
-- **`&` and `^` between two masks of the same class work on the bits.** A pixel flagged
-  `SATURATED` in one mask and `COSMICRAY` in the other has no bits in `mask1 & mask2`, so
-  code written for boolean masks ("masked in both") silently gets a different answer. With a
-  boolean mask on either side, the operators raise.
-- **Conversions to booleans count every bit.** `np.ma.array(data, mask=ccd.mask)` and
-  `np.asarray(ccd.mask, dtype=bool)` mask wherever any bit is set, including undeclared bits,
-  which `flagged()` leaves out (open question 1).
+- **The mask of `NDDataArray` and `CCDData` is no longer always a boolean
+  array.**
+
+- **Indexing with it raises.** `data[ccd.mask]` and `data[~ccd.mask]` raise
+  `BitMaskError`; the code must say `ccd.mask.flagged()`, or
+  `np.asarray(ccd.mask, dtype=bool)`. This failure is loud.
+
+- **`&` and `^` between two masks of the same class work on the bits.** A pixel
+  flagged `SATURATED` in one mask and `COSMICRAY` in the other has no bits in
+  `mask1 & mask2`, so code written for boolean masks ("masked in both") silently
+  gets a different answer. With a boolean mask on either side, the operators
+  raise.
+
+- **Conversions to booleans count every bit.**
+  `np.ma.array(data, mask=ccd.mask)` and `np.asarray(ccd.mask, dtype=bool)` mask
+  wherever any bit is set, including undeclared bits, which `flagged()` leaves
+  out (open question 1).
+
 - **Conversions to an integer type give the bit values**, not 0 and 1.
+
 - **Array methods a mask lacks** (`astype`, `reshape`) raise `AttributeError`.
+
 - **Arithmetic keeps the bits** of two masks of the same class under the default
-  `handle_mask`. Code that passes `handle_mask=np.logical_or` explicitly still gets
-  booleans.
-- **`CCDData.write` writes the integers** of a `BitMask` mask, with header cards, rather than
-  0 and 1. Reading the file without `mask_bitmask` gives the same boolean mask as before.
+  `handle_mask`. Code that passes `handle_mask=np.logical_or` explicitly still
+  gets booleans.
+
+- **`CCDData.write` writes the integers** of a `BitMask` mask, with header
+  cards, rather than 0 and 1. Reading the file without `mask_bitmask` gives the
+  same boolean mask as before.
 
 ### Effects on packages that use `NDData`
 
-Three packages that build on `NDData` were checked against the implementation: every line of
-`ccdproc` and `specutils` that handles a mask was read, and the paths a `BitMask` could reach
-were run. Each package has its own mask handling, so none of them meets a `BitMask` mask
-until a user gives it one, and each would need changes to support one. Only the deprecations
-affect them without a `BitMask` in sight.
+Three packages that build on `NDData` were checked against the implementation:
+every line of `ccdproc` and `specutils` that handles a mask was read, and the
+paths a `BitMask` could reach were run. Each package has its own mask handling,
+so none of them meets a `BitMask` mask until a user gives it one, and each would
+need changes to support one. Only the deprecations affect them without a
+`BitMask` in sight.
 
-**`ccdproc`** converts every mask to booleans with an explicit type, so most of it works,
-treating any set bit as masked. Four functions raise `TypeError` because the Array API check
-does not recognize a `BitMask` (`ccd_process` with `bad_pixel_mask`, `wcs_project`,
-`cosmicray_lacosmic`, and the deprecated `rebin`), and `sigma_func` raises `BitMaskError` on
-a conversion without a type. The deprecations affect it directly: its tests turn warnings into
-errors, `combine` reads `ccd.flags`, one test sets `flags`, and `ccdproc` exports a wrapper of
-`bitfield_to_boolean_mask`. To support a `BitMask`, and to meet the deprecations, `ccdproc`
-would:
+**`ccdproc`** converts every mask to booleans with an explicit type, so most of
+it works, treating any set bit as masked. Four functions raise `TypeError`
+because the Array API check does not recognize a `BitMask` (`ccd_process` with
+`bad_pixel_mask`, `wcs_project`, `cosmicray_lacosmic`, and the deprecated
+`rebin`), and `sigma_func` raises `BitMaskError` on a conversion without a type.
+The deprecations affect it directly: its tests turn warnings into errors,
+`combine` reads `ccd.flags`, one test sets `flags`, and `ccdproc` exports a
+wrapper of `bitfield_to_boolean_mask`. To support a `BitMask`, and to meet the
+deprecations, `ccdproc` would:
+
 - give the conversion in `sigma_func` a type;
-- convert a mask with a type before its Array API helpers see it, in `wcs_project` and
-  `cosmicray_lacosmic`, and accept a `BitMask` as `ccd_process`'s `bad_pixel_mask`;
-- copy the image with its own helper in the deprecated `rebin`, as its other functions do;
-- decide whether its mask setter keeps a `BitMask`, at least for `numpy` data, rather than
-  reducing every mask to "any bit set";
-- replace its uses of `flags` and `bitfield_to_boolean_mask` within the deprecation period.
 
-**`specutils`**: the `Spectrum` mask setter converts without a type, so it raises on a
-`BitMask`. Past the setter, nine analysis functions select `flux[~mask]`, `collapse` compares
-the mask with 0, `SpectrumCollection.from_spectra` builds an array from a list of masks, and
-the three writers store the mask directly; each would raise. `excise_regions` and
-`move_spectral_axis` work, but return plain integers through `np.delete` and `np.swapaxes`.
-The `flux[~mask]` selections are already wrong today for a plain integer mask, which
-`specutils`' own JWST and `wcs1d` readers create: `~` is then a bitwise NOT, and its result
-indexes the flux, which selects the wrong pixels or raises `IndexError`. That has been reported
-separately (<link>). `specutils` would:
+- convert a mask with a type before its Array API helpers see it, in
+  `wcs_project` and `cosmicray_lacosmic`, and accept a `BitMask` as
+  `ccd_process`'s `bad_pixel_mask`;
+
+- copy the image with its own helper in the deprecated `rebin`, as its other
+  functions do;
+
+- decide whether its mask setter keeps a `BitMask`, at least for `numpy` data,
+  rather than reducing every mask to "any bit set";
+
+- replace its uses of `flags` and `bitfield_to_boolean_mask` within the
+  deprecation period.
+
+**`specutils`**: the `Spectrum` mask setter converts without a type, so it
+raises on a `BitMask`. Past the setter, nine analysis functions select
+`flux[~mask]`, `collapse` compares the mask with 0,
+`SpectrumCollection.from_spectra` builds an array from a list of masks, and the
+three writers store the mask directly; each would raise. `excise_regions` and
+`move_spectral_axis` work, but return plain integers through `np.delete` and
+`np.swapaxes`.  The `flux[~mask]` selections are already wrong today for a plain
+integer mask, which `specutils`' own JWST and `wcs1d` readers create: `~` is
+then a bitwise NOT, and its result indexes the flux, which selects the wrong
+pixels or raises `IndexError`. That has been reported separately (<link>).
+`specutils` would:
+
 - keep a `BitMask` in the `Spectrum` mask setter, or convert it with
-  `np.asarray(value, dtype=bool)`, and check `SpectrumCollection`'s mask the same way;
-- select with `~np.asarray(mask, dtype=bool)`, or `~mask.flagged()`, rather than `~mask`, at
-  the nine analysis sites, which also fixes the integer-mask bug;
-- replace `mask != 0` in `collapse`, and give `from_spectra`'s `np.array` a type;
-- rewrap the results of `np.delete` and `np.swapaxes` as `type(mask)(...)`;
-- write `mask.array` with `type(mask).to_header()`, or a boolean, in the three writers.
+  `np.asarray(value, dtype=bool)`, and check `SpectrumCollection`'s mask the
+  same way;
 
-**`ndcube`** stores a `BitMask` unchanged, through slicing, arithmetic with scalars and
-`to_nddata`; `NDCube.rebin` raises `AttributeError`, since a mask has no `reshape`. It would
-convert the mask with a type before reshaping it in `rebin`, or combine a `BitMask`'s bits
-within each bin.
+- select with `~np.asarray(mask, dtype=bool)`, or `~mask.flagged()`, rather than
+  `~mask`, at the nine analysis sites, which also fixes the integer-mask bug;
+
+- replace `mask != 0` in `collapse`, and give `from_spectra`'s `np.array` a
+  type;
+
+- rewrap the results of `np.delete` and `np.swapaxes` as `type(mask)(...)`;
+
+- write `mask.array` with `type(mask).to_header()`, or a boolean, in the three
+  writers.
+
+**`ndcube`** stores a `BitMask` unchanged, through slicing, arithmetic with
+scalars and `to_nddata`; `NDCube.rebin` raises `AttributeError`, since a mask
+has no `reshape`. It would convert the mask with a type before reshaping it in
+`rebin`, or combine a `BitMask`'s bits within each bin.
 
 ## Alternatives
 
-- **Extend `BitFlagNameMap`.** Adding writing operations, explicit positions, FITS headers
-  and an instance holding the values to the existing map would keep its name, but its
-  declaration by value, its case-insensitive names and its string syntax would all have to
-  change or coexist with the new forms. The result would be a new class under an old name.
-- **Two classes: a definition and a separate array class**, as PypeIt's `BitMask` and
-  `BitMaskArray` are, or a class generated for each definition (`PixelBitMask.Array`). This
-  keeps each class simpler, but gives users a second class to declare or import, and the array
-  class still needs every method of the definition.
-- **Bits in a namespace** (`mask.bit.SATURATED`) rather than as attributes. This removes the
-  reserved-name question (open question 2), at the cost of a longer spelling for the most
-  common operation.
-- **A mask that `numpy` sees as booleans.** An earlier version of this design returned the
-  boolean `flagged()` from every conversion without a type, so that `data[mask]` worked, and
-  kept the bits only for `|`. It was implemented and rejected: some operators acting on bits
-  and others on booleans proved hard to predict, and `&` and `^` gave answers that differed
-  from integer arithmetic.
-- **Fix only the edge cases** of the current functions, and leave `NDData` as it is. This
-  leaves the problems described above.
-- **Keep `bitmask` as a separate package**, for example an affiliated package. This remains
-  viable, and the package will continue to exist for current astropy releases whatever the
-  outcome of this APE. But it cannot change `NDData`, which converts its masks to booleans and
-  so loses the bits, and it leaves astropy with two ways to define bit masks.
+- **Extend `BitFlagNameMap`.** Adding writing operations, explicit positions,
+  FITS headers and an instance holding the values to the existing map would keep
+  its name, but its declaration by value, its case-insensitive names and its
+  string syntax would all have to change or coexist with the new forms. The
+  result would be a new class under an old name.
+
+- **Two classes: a definition and a separate array class**, as PypeIt's
+  `BitMask` and `BitMaskArray` are, or a class generated for each definition
+  (`PixelBitMask.Array`). This keeps each class simpler, but gives users a
+  second class to declare or import, and the array class still needs every
+  method of the definition.
+
+- **Bits in a namespace** (`mask.bit.SATURATED`) rather than as attributes. This
+  removes the reserved-name question (open question 2), at the cost of a longer
+  spelling for the most common operation.
+
+- **A mask that `numpy` sees as booleans.** An earlier version of this design
+  returned the boolean `flagged()` from every conversion without a type, so that
+  `data[mask]` worked, and kept the bits only for `|`. It was implemented and
+  rejected: some operators acting on bits and others on booleans proved hard to
+  predict, and `&` and `^` gave answers that differed from integer arithmetic.
+
+- **Fix only the edge cases** of the current functions, and leave `NDData` as it
+  is. This leaves the problems described above.
+
+- **Keep `bitmask` as a separate package**, for example an affiliated package.
+  This remains viable, and the package will continue to exist for current
+  Astropy releases whatever the outcome of this APE. But it cannot change
+  `NDData`, which converts its masks to booleans and so loses the bits, and it
+  leaves Astropy with two ways to define bit masks.
 
 ## Decision rationale
 
